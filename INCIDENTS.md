@@ -26,6 +26,38 @@ Template:
 
 ---
 
+## 2026-11-29 — spin24star Stock Market bot: every NEW run "Could not open the tables" after several pairs were started together
+- **Seen as:** run #67, pair #51, `0/20` rounds, `🛑 Could not open the tables`,
+  `login failed for om4134: AWS WAF refused the login request itself (HTTP 405,
+  action=captcha) -- the site never saw these credentials`. Also in the same
+  window: `Page.goto: net::ERR_TUNNEL_CONNECTION_FAILED`, `Login form did not
+  appear`, `Login did not complete (session never became authenticated --
+  credentials rejected or the login was throttled)`, and twice
+  `AWS WAF solve failed: getTaskResult: ERROR_TASK_TIMEOUT`.
+- **Cause:** **the single exit IP, not the accounts.** The bot has one fixed
+  proxy (`51.194.232.184`, set with `/setproxy`) and there is no per-run proxy
+  spreading in hedge modes — every `/run` logs in twice through that one
+  address. Between 13:10 and 13:42 pairs #51, #53, #54, #55, #56, #57 and #58
+  were started, each retrying 4× × 2 accounts, and spin24star's AWS WAF cut the
+  address off for new logins. Proof it is the login door and not the site or
+  the credentials: pair #52, already seated, hedged rounds 40→49 without a
+  blip right through the failures, and pair #51's own accounts had completed
+  an 80-round run at 13:24 minutes earlier.
+- **Seen before?** yes — 2026-11-22 (same message, same site). Same class as
+  winclash's per-IP login block (CLAUDE.md, "winclash needs an unshared proxy
+  IP").
+- **Fix:** none in code — expected site behaviour at this login rate. **Run one
+  pair at a time on this bot** until it has more than one fixed IP. Raising
+  `MAX_CONCURRENT_RUNS` to 4 earlier the same day did not create the WAF (it
+  has fired since 11-25) but it let four pairs queue onto one address at once,
+  which is what tipped it. No money was at risk — 0 rounds, nothing staked.
+- **If it comes back:** check whether an already-seated run is still hedging
+  (then it is the login path, i.e. the IP). Wait ~20 min for the block to
+  lift, start ONE pair, and give this bot its own unshared residential IP
+  before running several. `.184` is also `bot_settings.funcrash.signup.json`'s
+  proxy and is line 6 of `proxies.residential.txt`, so other bots add to the
+  same address's login rate.
+
 ## 2026-11-29 — spin24star Stock Market bot: concurrent-run limit raised 3 → 4
 - **Seen as:** operator asked for 4 pairs to be runnable at once; the bot was
   on the code default (`MAX_CONCURRENT_RUNS=3`, the env file set no value), so
