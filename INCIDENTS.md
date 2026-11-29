@@ -26,6 +26,23 @@ Template:
 
 ---
 
+## 2026-11-29 — spin24star Stock Market bot: concurrent-run limit raised 3 → 4
+- **Seen as:** operator asked for 4 pairs to be runnable at once; the bot was
+  on the code default (`MAX_CONCURRENT_RUNS=3`, the env file set no value), so
+  a 4th `/run` would have answered "3 runs are already active (the max)."
+- **Cause:** not a fault — a capacity setting.
+- **Seen before?** no.
+- **Fix:** added `MAX_CONCURRENT_RUNS=4` to the VPS's
+  `.env.spin24star.stockmarket` (gitignored; backup at `.bak`) and restarted
+  the bot in tmux window `autosignup:44`. Waited for the in-flight run
+  (pair #51, round 14/20, real money staked) to finish all 20 rounds before
+  restarting — a restart kills the live browsers mid-hedge.
+- **If it comes back:** 4 runs = **8 live-video Chromiums** plus every other
+  bot on the box. If runs start reporting `no_window` / "missed the betting
+  window" or seats fail to open, that is the machine's seat ceiling, not the
+  site — see CLAUDE.md's "30 browsers at once is a self-inflicted outage" and
+  seat-decay sections. Drop it back to 3.
+
 ## 2026-11-24 — spin24star Stock Market bot: every login "Could not find the LOGIN button"
 - **Seen as:** `login failed for Rohitt58677: Could not find the LOGIN button.
   [page URL: https://spin24star.com/ | title: 'Spin24Star Official Platform
