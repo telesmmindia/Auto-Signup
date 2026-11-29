@@ -26,6 +26,36 @@ Template:
 
 ---
 
+## 2026-11-29 — spin24star Stock Market: "Could not select the chip size" = the accounts are EMPTY
+- **Seen as:** run #75, pair #60, `0/60` rounds, `🛑 Could not select the chip
+  size`, `Could not select the ₹200 chip on the UP side (chips [10, 50, 100,
+  200, 500, 2500], currently selected ₹50), so a bet would have been the wrong
+  size. Aborted before any bet.`
+- **Cause:** **no money, not a broken rail.** Measured with a read-only probe
+  (seats the table through `_open_table_for`, samples the rail, places no bet):
+  `om4134` held **₹73** and `Vikki62717` **₹56**. Evolution will not let you
+  select a chip larger than your balance, so ₹50 is the biggest selectable one
+  and `select_chip(200)` can never succeed. Proof it is the balance and not the
+  code: on the ₹56 account `select_chip(10)` returned **True in 4s**, and the
+  betting window was open in **39 of 75** samples, so the seat was healthy.
+- **The money did not go through the bot.** The last run that staked anything
+  ended 15:06 with UP ₹3,373 / DOWN ₹6,156 (₹9,529 together). Every run after
+  that recorded **0 rounds**. By 17:50 the pair held ₹129. So ~₹9,400 left both
+  accounts outside the bot between 15:06 and 17:34 — a site-side withdrawal or
+  transfer, not a bet.
+- **Seen before?** no. Note it is NOT the earlier failure the same day (the
+  per-IP WAF block) — the proxy move to `51.146.2.36` fixed that; this run
+  logged in and reached the table fine.
+- **Fix:** none in code. Fund the accounts, or run a stake the smaller side can
+  cover. ⚠️ The bot's wording is misleading here: the out-of-balance stops
+  (`banker_out_of_balance`/`player_out_of_balance`) only fire inside the round
+  loop, and chip selection runs **before** it, so an empty account always
+  reports `chip_select_failed`. Worth reading the balance before selecting a
+  chip and saying "not enough balance" instead.
+- **If it comes back:** read the two balances first. `chip_select_failed` with
+  `selected` sitting at the largest affordable chip means the account cannot
+  afford the stake, not that the rail is broken.
+
 ## 2026-11-29 — spin24star Stock Market bot: every NEW run "Could not open the tables" after several pairs were started together
 - **Seen as:** run #67, pair #51, `0/20` rounds, `🛑 Could not open the tables`,
   `login failed for om4134: AWS WAF refused the login request itself (HTTP 405,
