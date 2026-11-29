@@ -46,12 +46,16 @@ Template:
 - **Seen before?** no. Note it is NOT the earlier failure the same day (the
   per-IP WAF block) — the proxy move to `51.146.2.36` fixed that; this run
   logged in and reached the table fine.
-- **Fix:** none in code. Fund the accounts, or run a stake the smaller side can
-  cover. ⚠️ The bot's wording is misleading here: the out-of-balance stops
-  (`banker_out_of_balance`/`player_out_of_balance`) only fire inside the round
-  loop, and chip selection runs **before** it, so an empty account always
-  reports `chip_select_failed`. Worth reading the balance before selecting a
-  chip and saying "not enough balance" instead.
+- **Fix:** fund the accounts, or run a stake the smaller side can cover.
+  **The misleading wording is now fixed in code:** `run_paired_hedge()` reads
+  both balances BEFORE touching the chip rail and stops with
+  `banker_out_of_balance`/`player_out_of_balance` plus a message naming the
+  side, the account, what it holds and what was asked — instead of
+  `chip_select_failed`. A `None` balance means "could not read", never zero,
+  so it does not trigger the stop (same rule as the in-loop check). Deployed
+  to the VPS (backup `~/deploy-bak/20261129-balance-guard`), spin24star
+  stockmarket bot restarted 18:25. Other bots pick it up on their next
+  restart.
 - **If it comes back:** read the two balances first. `chip_select_failed` with
   `selected` sitting at the largest affordable chip means the account cannot
   afford the stake, not that the rail is broken.

@@ -5252,6 +5252,44 @@ def run_paired_hedge(banker_creds, player_creds, amount, rounds,
         # rail can actually reach is bettable. The plan is computed once here
         # and replayed identically on both sides every round, so the two
         # stakes stay equal and the hedge holds.
+
+        # Can both accounts actually AFFORD this stake? Check before touching
+        # the chip rail, because Evolution refuses to select a chip larger
+        # than the account's balance -- so an underfunded side fails inside
+        # select_chip() and used to be reported as `chip_select_failed`
+        # ("Could not select the chip size"), which reads as a broken rail
+        # when the real answer is "this account has no money". The in-loop
+        # `banker_out_of_balance`/`player_out_of_balance` stops only run
+        # AFTER chip selection, which is why the wrong reason always won.
+        #
+        # Measured live on spin24star 2026-11-29: with a balance of 73 the
+        # 200 chip could not be selected in 64s (the rail stayed on 50, the
+        # largest affordable one), while select_chip(10) on a 56 balance
+        # returned True in 4s and the betting window was open in 39 of 75
+        # samples -- the seat and the rail were both healthy, the money was
+        # simply gone.
+        #
+        # A None balance means "could not read it", NEVER zero (see
+        # read_wallet_balance), so it must not trigger this stop -- the
+        # in-loop check follows the same rule.
+        p_fut = player_exec.submit(read_game_balance, fr_p)
+        pre_bal = {"banker": read_game_balance(fr_b), "player": p_fut.result()}
+        for _key, _reason, _label, _creds in (
+                ("banker", "banker_out_of_balance", game.side_a_label, banker_creds),
+                ("player", "player_out_of_balance", game.side_b_label, player_creds)):
+            _bal = pre_bal[_key]
+            if _bal is not None and _bal < amount:
+                summary["stop_reason"] = _reason
+                summary["start_balance"][_key] = _bal
+                summary["final_balance"][_key] = _bal
+                summary["messages"].append(
+                    f"{_label} side ({_creds['username']}) holds "
+                    f"₹{_bal:,.2f}, less than the ₹{amount:,} stake, so it "
+                    "cannot bet this size -- the game will not even offer a "
+                    "chip bigger than the balance. Top the account up or run a "
+                    "smaller amount. (Aborted before any bet.)")
+                return summary
+
         stake_groups = []       # [(chip, count)]; empty = no rail, single click
         _clicks_per_side = 1
         if game.selectable_chips:
