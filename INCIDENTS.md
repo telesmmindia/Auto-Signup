@@ -52,13 +52,24 @@ Template:
   `proxy` (host:port via `_proxy_label`, no credentials), because a login
   failure here is almost always about the ADDRESS and previously the only way
   to tell which run used which IP was to read the log by timestamp.
-- **Live on spin24star Stock Market** with **two** addresses,
-  `51.194.232.164` and `51.146.2.36`, in `proxies.spin24star.stockmarket.txt`
+- **Live on spin24star Stock Market** with **six** addresses, in order
+  `51.194.232.164`, `.186`, `.114`, `51.146.2.36`, then the two spares
+  `51.194.232.95` and `51.194.232.184` — in `proxies.spin24star.stockmarket.txt`
   (mode 600, matched by `.gitignore`'s `proxies.*.txt`). Different /24s on
   purpose, so one subnet ban cannot take both; `.164` is no other bot's main
   proxy and `.36` is shared only with the password changer. Both checked
-  read-only first: `GET /` 200 in 2.9s / 2.4s, `ip-api` clean
-  (`proxy:false hosting:false`, Mumbai). Bot restarted 10:33 while idle.
+  read-only first: `GET /` 200 in ~2.5s each, `ip-api` clean
+  (`proxy:false hosting:false`, Mumbai, Lumina broadband). Bot restarted 10:33
+  while idle; the later pool growth needed **no restart**, the file being
+  re-read per `/run`, and did not disturb the two runs then in flight.
+  **Order is what makes a spare a spare**: the picker takes the first free
+  line, so `.95` (shared by almost every bot) and `.184` (the address cut off
+  on 11-29) are reached last. Deleting a line is the no-restart way to retire
+  a bad address — the next line takes over.
+  ⚠️ `MAX_CONCURRENT_RUNS` is checked **before** the pool, so it still caps
+  runs: at 4, lines 5-6 are only reachable once a line above them is removed.
+  Six pairs would be **12 live-video Chromiums**, around the documented box
+  ceiling — see CLAUDE.md's "30 browsers at once is a self-inflicted outage".
   ⚠️ The VPS's `telegram_bot.py` is a **diverged** copy (3332 lines, no Mines
   support) — it was patched in place and the repo copy got the same change
   separately. Backup: `~/deploy-bak/20261130-hedge-proxy-pool/`.
