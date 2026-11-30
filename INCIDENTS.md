@@ -26,6 +26,39 @@ Template:
 
 ---
 
+## 2026-11-30 — spin24star Stock Market: pair #65 "Could not open the tables" right after the SAME pair had hedged 125 rounds
+- **Seen as:** run #86, pair #65, `0/30` rounds, `🛑 Could not open the tables`,
+  `login failed for rajesh74677: Login did not complete (session never became
+  authenticated -- credentials rejected or the login was throttled).` The log
+  also shows the same two accounts getting `AWS WAF refused the login request
+  itself (HTTP 405, action=captcha)` on other attempts in the same minutes.
+- **Cause:** **the single exit IP again, not the accounts.** Four pairs (#65,
+  #67, #68, #69) overlapped between 02:18 and 03:21 on the one fixed proxy
+  (`51.146.2.36`), i.e. 8 logins plus every retry through one address, and
+  spin24star's WAF cut it off for new logins. The accounts are provably fine:
+  **pair #65 hedged 125 rounds overnight and finished a 50/50 run at 03:21:55**
+  — the failures start at 03:25, three and a half minutes later, with the same
+  credentials. The run then burned 4 attempts × 2 accounts and gave up at 03:49.
+- **The two error texts are the same fault.** `Login did not complete (session
+  never became authenticated…)` and the WAF `405 action=captcha` alternate on
+  the SAME account minutes apart. One account cannot have two different wrong
+  passwords, so a mixture of the two messages is a per-IP block, never
+  credentials. Read the message as "the door is shut", not "the key is wrong".
+- **Seen before?** yes — 2026-11-29 (run #67, pair #51, same bot, same message,
+  then on `.184`) and 2026-11-22. Moving to a fresh IP fixed it for a day; it
+  came back because the login rate came back, not because the IP went bad.
+- **Fix:** none in code — expected site behaviour at this login rate. The block
+  lifts on its own: checked 09:46 the same morning, `GET /` through the same
+  proxy answered **200 in 2.5s**, so the address is healthy again. No money was
+  at risk (0 rounds staked; the overnight runs that did play all completed).
+- **If it comes back:** the real limit is roughly **one pair at a time per
+  address**. `MAX_CONCURRENT_RUNS=4` does not create the block but lets four
+  pairs queue 8 logins onto one IP, which is what trips it. Either start pairs
+  one at a time, spaced a few minutes apart, or give this bot more than one
+  fixed IP — hedge modes have **no per-run proxy spreading** (unlike Mines'
+  `MINES_PROXY_FILE`), so the single `/setproxy` address carries every login.
+  More proxy IPs is the fix, not a bigger concurrency number.
+
 ## 2026-11-29 — spin24star Stock Market: "Could not select the chip size" = the accounts are EMPTY
 - **Seen as:** run #75, pair #60, `0/60` rounds, `🛑 Could not select the chip
   size`, `Could not select the ₹200 chip on the UP side (chips [10, 50, 100,
