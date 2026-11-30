@@ -332,6 +332,81 @@ _active_runs = {}  # pair_id (str) -> threading.Event
 MAX_CONCURRENT_RUNS = max(1, int(os.environ.get("MAX_CONCURRENT_RUNS", "3")))
 _run_executor = ThreadPoolExecutor(max_workers=MAX_CONCURRENT_RUNS)
 
+# --- Spreading hedge runs over several exit IPs -------------------------
+#
+# A /run logs in TWICE (one account per side) through ONE address, and these
+# sites block LOGINS per exit IP, not per account. With a single proxy every
+# concurrent run piles onto the same address: on 2026-11-29 and again
+# 2026-11-30 four spin24star pairs started together put 8 logins plus retries
+# through one IP and the site cut it off for new logins -- while the pairs
+# ALREADY seated kept hedging happily, which is the tell that it is the login
+# door and not the accounts. (The same pair had finished a clean 50/50 run
+# three minutes earlier.) See INCIDENTS.md 2026-11-30.
+#
+# So each run is given its own address. HEDGE_PROXY_FILE is one proxy per
+# line in proxies.residential.txt's format; it is RE-READ on every /run (the
+# way Mines re-reads its pool) so adding an IP needs no restart. Unset, the
+# behaviour is exactly what it was: every run uses /setproxy's proxy.
+#
+# HEDGE_RUNS_PER_PROXY (default 1) is the real safety rule, not the file
+# itself: "one pair's worth of logins per address at a time" is the measured
+# limit, so with N addresses at most N runs start. A /run beyond that is
+# REFUSED with a clear message rather than queued -- queueing would hold a
+# slot open and the operator cannot see why nothing is happening. Raising
+# MAX_CONCURRENT_RUNS above the number of addresses no longer silently
+# recreates the outage; it just means the extra runs are turned away.
+HEDGE_PROXY_FILE = (os.environ.get("HEDGE_PROXY_FILE") or "").strip()
+HEDGE_RUNS_PER_PROXY = max(1, int(os.environ.get("HEDGE_RUNS_PER_PROXY", "1")))
+
+
+def _load_hedge_proxies():
+    """The hedge proxy pool, in file order, re-read from disk on every call.
+
+    Blank lines and # comments are skipped. Returns [] when no file is
+    configured or it cannot be read -- callers then fall back to the single
+    /setproxy address, i.e. the pre-2026-11-30 behaviour."""
+    if not HEDGE_PROXY_FILE:
+        return []
+    try:
+        with open(HEDGE_PROXY_FILE) as fh:
+            lines = [ln.strip() for ln in fh]
+    except OSError as e:
+        logger.warning("Could not read HEDGE_PROXY_FILE %s (%s) -- "
+                       "falling back to the single /setproxy address.",
+                       HEDGE_PROXY_FILE, e)
+        return []
+    return [ln for ln in lines if ln and not ln.startswith("#")]
+
+
+def _pick_hedge_proxy():
+    """Pick the least-busy address for a new run, or None if all are at cap.
+
+    "Busy" is counted from _active_runs, which is the live truth about what is
+    logged in right now -- not a timer and not a file, so a run that ends
+    early frees its address immediately. Ties go to file order, so the pool
+    can be ordered least-loaded-first the way proxies.residential.txt is.
+
+    Returns (proxy, None) on success and (None, reason) when every address
+    already carries HEDGE_RUNS_PER_PROXY runs. With no pool configured it
+    returns the /setproxy address unconditionally -- the old behaviour, where
+    the operator is the one rationing the IP."""
+    pool = _load_hedge_proxies()
+    if not pool:
+        return global_settings.get("proxy"), None
+    in_use = {}
+    for rec in _active_runs.values():
+        raw = rec.get("proxy")
+        if raw:
+            in_use[raw] = in_use.get(raw, 0) + 1
+    free = [p for p in pool if in_use.get(p, 0) < HEDGE_RUNS_PER_PROXY]
+    if not free:
+        return None, (
+            f"all {len(pool)} proxy address(es) are already carrying "
+            f"{HEDGE_RUNS_PER_PROXY} run(s) each")
+    free.sort(key=lambda p: (in_use.get(p, 0), pool.index(p)))
+    return free[0], None
+
+
 # Telegram user IDs (str) the master admin has authorized, persisted across
 # restarts. Gitignored -- this is access-control state, not project content.
 # Overridable via ADMINS_FILE in .env so two bot processes running out of the
@@ -2685,7 +2760,8 @@ async def mines_runlog_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 # --- Paired-account hedge betting (create pairs, run opposite-side bets) ---
 
-def _blocking_run_pair(loop, bot, chat_id, pid, banker_creds, player_creds, amount, rounds, stop_event):
+def _blocking_run_pair(loop, bot, chat_id, pid, banker_creds, player_creds, amount, rounds,
+                      stop_event, proxy=None):
     """Runs on _run_executor -- one worker thread per concurrent /run, fully
     independent of _pw_executors/slot 0 and of every other concurrent run.
     Drives main.run_paired_hedge with browser=None, so it launches its OWN
@@ -2716,7 +2792,9 @@ def _blocking_run_pair(loop, bot, chat_id, pid, banker_creds, player_creds, amou
             banker_creds, player_creds, amount, rounds,
             site_url=BOT_SITE_URL, progress=progress, setup_progress=setup_progress,
             should_stop=stop_event.is_set,
-            proxy=global_settings.get("proxy"), game=RUN_GAME)
+            # The address is chosen per RUN by _pick_hedge_proxy(), not read
+            # here, so two concurrent runs cannot land on one IP.
+            proxy=proxy, game=RUN_GAME)
     except PWError as e:
         return {"ok": False, "rounds_done": 0, "requested_rounds": rounds,
                 "stop_reason": "playwright_error",
@@ -2849,9 +2927,23 @@ async def run_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"One of pair #{pid}'s accounts is already in use by another active run.")
         return
 
+    # Pick this run's exit IP BEFORE it is registered as active, so the pool
+    # is chosen against the runs actually in flight and this run cannot see
+    # itself. Refused here rather than queued: a turned-away /run says why.
+    raw_proxy, why_not = _pick_hedge_proxy()
+    if why_not:
+        await update.message.reply_text(
+            f"Not starting pair #{pid}: {why_not}.\n\n"
+            "These sites block LOGINS per exit IP, so a second pair on an "
+            "address already carrying one is what gets the whole address cut "
+            "off -- the symptom is \"Could not open the tables\" on every new "
+            "run while the seated ones keep playing. /stoprun a run to free "
+            "its address, or add another line to the proxy pool.")
+        return
+
     stop_event = threading.Event()
-    _active_runs[pid] = {"stop_event": stop_event, "banker": banker_user, "player": player_user}
-    raw_proxy = global_settings.get("proxy")
+    _active_runs[pid] = {"stop_event": stop_event, "banker": banker_user,
+                         "player": player_user, "proxy": raw_proxy}
     proxy_line = (f"🌐 Proxy   {html.escape(mask_proxy_display(raw_proxy))}"
                   if raw_proxy else "🌐 Proxy   none (direct connection)")
     await update.message.reply_text(
@@ -2870,7 +2962,7 @@ async def run_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         summary = await loop.run_in_executor(
             _run_executor, _blocking_run_pair, loop, context.bot,
             update.effective_chat.id, pid, rec["banker"], rec["player"], amount, rounds,
-            stop_event)
+            stop_event, raw_proxy)
     finally:
         _active_runs.pop(pid, None)
 
@@ -2887,6 +2979,11 @@ async def run_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "rounds_done": summary["rounds_done"],
         "stop_reason": summary["stop_reason"],
         "mode": summary.get("game", RUN_GAME.key),
+        # Which exit IP this run logged in through, with no credentials in it
+        # (_proxy_label). Recorded because a login failure on these sites is
+        # almost always about the ADDRESS, and without this the only way to
+        # tell which run used which IP was to read the bot log by timestamp.
+        "proxy": _proxy_label(raw_proxy) if raw_proxy else None,
         "started_at": summary.get("started_at"),
         "ended_at": summary.get("ended_at"),
         "start_balance": summary.get("start_balance", {}),

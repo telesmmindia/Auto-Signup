@@ -26,6 +26,48 @@ Template:
 
 ---
 
+## 2026-11-30 — hedge bots: each /run now gets its own exit IP (`HEDGE_PROXY_FILE`)
+- **Seen as:** the fix for the entry below. Hedge modes had **no per-run proxy
+  spreading** — `_blocking_run_pair()` read `global_settings["proxy"]`, so
+  every concurrent `/run` logged in twice through the one `/setproxy` address.
+  Mines already had `MINES_PROXY_FILE`; gameplay/stockmarket did not.
+- **Cause:** not a bug — a missing feature. The measured limit on these sites
+  is roughly **one pair's worth of logins per address at a time**, and nothing
+  in the bot enforced it.
+- **Seen before?** yes — 2026-11-30 and 2026-11-29 (spin24star Stock Market,
+  "Could not open the tables"), 2026-11-22. Same class as winclash's per-IP
+  login block.
+- **Fix:** `HEDGE_PROXY_FILE` (one proxy per line, `proxies.residential.txt`
+  format, **re-read on every `/run`** so a line can be added without a
+  restart) plus `HEDGE_RUNS_PER_PROXY` (default 1). `_pick_hedge_proxy()`
+  gives each run the least-busy address, ties in file order, counting from
+  `_active_runs` — the live truth, so a run that ends early frees its address
+  at once. The address is picked **before** the run is registered, so it
+  cannot see itself. When every address is at cap the `/run` is **refused with
+  the reason**, not queued: queueing holds a slot open and the operator cannot
+  see why nothing is happening. `MAX_CONCURRENT_RUNS` stays as the outer
+  ceiling, so raising it can no longer silently recreate the outage.
+  Unset, behaviour is byte-for-byte what it was (every run on `/setproxy`'s
+  address) — no other instance changed. The run record now also stores
+  `proxy` (host:port via `_proxy_label`, no credentials), because a login
+  failure here is almost always about the ADDRESS and previously the only way
+  to tell which run used which IP was to read the log by timestamp.
+- **Live on spin24star Stock Market** with **two** addresses,
+  `51.194.232.164` and `51.146.2.36`, in `proxies.spin24star.stockmarket.txt`
+  (mode 600, matched by `.gitignore`'s `proxies.*.txt`). Different /24s on
+  purpose, so one subnet ban cannot take both; `.164` is no other bot's main
+  proxy and `.36` is shared only with the password changer. Both checked
+  read-only first: `GET /` 200 in 2.9s / 2.4s, `ip-api` clean
+  (`proxy:false hosting:false`, Mumbai). Bot restarted 10:33 while idle.
+  ⚠️ The VPS's `telegram_bot.py` is a **diverged** copy (3332 lines, no Mines
+  support) — it was patched in place and the repo copy got the same change
+  separately. Backup: `~/deploy-bak/20261130-hedge-proxy-pool/`.
+- **If it comes back:** with 2 addresses only **2 pairs** can run at once; a
+  3rd `/run` is turned away by design. Add a third line to the pool file (no
+  restart needed) rather than raising `HEDGE_RUNS_PER_PROXY` — the cap is the
+  safety rule, the file is the capacity. Check which IP a failed run used in
+  its `pair_runs` record's new `proxy` field.
+
 ## 2026-11-30 — spin24star Stock Market: pair #65 "Could not open the tables" right after the SAME pair had hedged 125 rounds
 - **Seen as:** run #86, pair #65, `0/30` rounds, `🛑 Could not open the tables`,
   `login failed for rajesh74677: Login did not complete (session never became
