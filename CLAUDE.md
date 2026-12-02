@@ -3055,7 +3055,12 @@ cp .env.channels.example .env.channels
 .venv/bin/python channel_info.py --env .env.channels
 ```
 
-**Not yet run against a real Telegram account or sheet.**
+**Live on the VPS since 2026-09-23** in tmux `autosignup:16` ("channel details
+updated"), signed in as a user account via `channel_info.session`.
+⚠️ **It does not reconnect.** If Telethon drops the connection, the process
+stays alive and writes `❌ … Cannot send requests while disconnected` on every
+row, and `❌` is never retried. A live process is therefore not proof that it
+works: read the pane. See INCIDENTS.md 2026-12-02.
 
 ---
 

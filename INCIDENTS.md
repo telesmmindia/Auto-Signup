@@ -26,6 +26,32 @@ Template:
 
 ---
 
+## 2026-12-02 — channel_info.py: every row "❌ … Cannot send requests while disconnected"
+- **Seen as:** all 28 rows of the channel-details sheet (`Sheet1`, gid 0)
+  STATUS `❌ 2026-12-01 00:51 — Cannot send requests while disconnected`; in
+  the pane (VPS, tmux `autosignup:16` "channel details updated") a
+  `ConnectionError: Cannot send requests while disconnected` traceback per row.
+- **Cause:** our code. Telethon's background loop lost the connection to
+  Telegram and gave up (`ConnectionError: Connection to Telegram failed 5
+  time(s)`, printed when the old process was stopped), but `channel_info.py`
+  never reconnects. The process stayed alive for 70 days and failed every new
+  row. It also writes a connection error as a terminal `❌`, so those rows are
+  never retried, even though the channels themselves were fine.
+- **Seen before?** no.
+- **Fix:** restarted in the same window (Ctrl-C, then the same command:
+  `.venv/bin/python channel_info.py --env .env.channels`). It signed in from the
+  saved `channel_info.session` with no prompt. Cleared STATUS (column M) on the
+  28 rows that held the disconnect error, so they were picked up again. 24
+  re-fetched straight away (`✅ fetched …`). Then Telegram answered `FLOOD WAIT
+  204s` (25 invite-link checks in a row is its limit), and the script paused
+  and retried the rest on its own, as designed.
+- **If it comes back:** `ps -eo pid,etime,args | grep channel_info` only shows
+  the process is alive, which is not enough. Read the pane for `disconnected`.
+  Restart, then clear STATUS only on rows whose `❌` names a connection error.
+  The lasting fix (not built yet): reconnect when `client.is_connected()` is
+  False before each row, and write a connection error as `⏳` (retried) instead
+  of `❌`.
+
 ## 2026-12-02 — cricmatch Stock Market: pair #127 / #128 "Could not open the tables" = WRONG PASSWORD in the new pair
 - **Seen as:** run #211, pair #127, `0/100` rounds, `🛑 Could not open the
   tables`, `login failed for VishnuRao9902: Login did not complete (session
