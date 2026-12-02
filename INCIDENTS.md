@@ -26,6 +26,44 @@ Template:
 
 ---
 
+## 2026-12-02 — cricmatch Stock Market: pair #127 / #128 "Could not open the tables" = WRONG PASSWORD in the new pair
+- **Seen as:** run #211, pair #127, `0/100` rounds, `🛑 Could not open the
+  tables`, `login failed for VishnuRao9902: Login did not complete (session
+  never became authenticated — credentials rejected or the login was
+  throttled).` Same for run #207 (pair #127, 2026-12-01 23:44) and run #212
+  (pair #128, `alokchawla7038`).
+- **Cause:** **operator-side: the pair was created with the wrong password.**
+  Pair #127 gives VishnuRao9902 a 12-character password. Before that the
+  account used a 9-character one, in pairs #119–#123, for hundreds of rounds up
+  to 2026-12-01 01:24 (run #197). One HTTP login each, through a different
+  residential IP (`51.194.232.186`): the **9-char password logged in**
+  (balance ₹1,72,209), while the **12-char one got the site's own "Invalid
+  username or password"**. Pair #128 gives `alokchawla7038` that **same**
+  12-char password. With its 9-char one (pair #125), that account logged in at
+  09:13 the same morning. It was not re-tested, to avoid spending another login.
+- **Not the IP:** in every failed attempt the partner account
+  (`kritikabhatia177` / `deepakthakur9874`) logged in **through the same proxy
+  (`51.146.3.8`) in the same second**. When one side fails every time and the
+  other side always works, check the password. A per-IP block hits both sides
+  (see 2026-11-30).
+- **Seen before?** yes, same bot, same account — 2026-11-28 pairs #117/#118
+  (runs #143–#145) failed with the same message and two other wrong passwords,
+  until pair #119 got the right one. Not in this log at the time.
+- **Fix:** none in code. Run the existing pairs that hold the working
+  passwords and the same sides: **#123** (kritikabhatia177 UP / VishnuRao9902
+  DOWN) instead of #127, and **#124** (deepakthakur9874 UP / AlokChawla7038
+  DOWN) instead of #128. Or `/delpair` the bad pairs and re-`/pair` them.
+  Don't edit `pairs.stockmarket.json` by hand while the bot is running,
+  because the bot rewrites the whole file. No money at risk: 0 rounds, nothing
+  staked.
+- **If it comes back:** compare the failing pair's password with the account's
+  last working pair without printing either. Hash both on the VPS
+  (`hashlib.sha256(pw).hexdigest()[:6]`) or compare lengths. Then run one
+  `main.http_check_account_balance()` through a proxy other than the bot's
+  own. Every re-run of a bad pair spends 4 browser logins on the bot's one
+  exit IP, and cricmatch blocks `/login` for ~20 min after ~20 logins from one
+  IP in a few minutes. That block would also stop the pairs that work.
+
 ## 2026-11-30 — hedge bots: each /run now gets its own exit IP (`HEDGE_PROXY_FILE`)
 - **Seen as:** the fix for the entry below. Hedge modes had **no per-run proxy
   spreading** — `_blocking_run_pair()` read `global_settings["proxy"]`, so
