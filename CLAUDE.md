@@ -3057,10 +3057,13 @@ cp .env.channels.example .env.channels
 
 **Live on the VPS since 2026-09-23** in tmux `autosignup:16` ("channel details
 updated"), signed in as a user account via `channel_info.session`.
-⚠️ **It does not reconnect.** If Telethon drops the connection, the process
-stays alive and writes `❌ … Cannot send requests while disconnected` on every
-row, and `❌` is never retried. A live process is therefore not proof that it
-works: read the pane. See INCIDENTS.md 2026-12-02.
+**A dropped connection is reconnected, not reported as a failure.** Telethon
+retries a lost connection a few times and then gives up for good, leaving the
+process alive with every request failing. Before the fix it ran like that for
+days, writing a terminal `❌ … Cannot send requests while disconnected` into
+every row (INCIDENTS.md 2026-12-02). `ensure_connected()` now reconnects before
+each row, and a connection error mid-row is written as a retryable
+`⏳ … connection lost`. A `❌` still means a real answer about that channel.
 
 ---
 

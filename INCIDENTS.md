@@ -48,9 +48,17 @@ Template:
 - **If it comes back:** `ps -eo pid,etime,args | grep channel_info` only shows
   the process is alive, which is not enough. Read the pane for `disconnected`.
   Restart, then clear STATUS only on rows whose `❌` names a connection error.
-  The lasting fix (not built yet): reconnect when `client.is_connected()` is
-  False before each row, and write a connection error as `⏳` (retried) instead
-  of `❌`.
+- **Lasting fix (same day):** `ensure_connected()` checks
+  `client.is_connected()` before every row and calls `client.connect()` if
+  Telethon has given up, which restarts its keepalive too. A connection error
+  mid-row is now written as `⏳ … connection lost, auto-retrying` (retried) and
+  ends that poll, not `❌`. `_history_stats()` no longer swallows it, which
+  would have marked a row ✅ with POSTS/LAST POST blank. Telethon's own retries
+  were raised from 5×1s to 10×5s. Tested offline (6 cases) and live on the VPS:
+  forced the client into Telethon's give-up state, got the same "Cannot send
+  requests while disconnected", and `ensure_connected()` reconnected and
+  resolved @telegram. With the fix, the symptom becomes "reconnecting…" lines
+  in the pane and `⏳` rows that fill in once Telegram is reachable again.
 
 ## 2026-12-02 — cricmatch Stock Market: pair #127 / #128 "Could not open the tables" = WRONG PASSWORD in the new pair
 - **Seen as:** run #211, pair #127, `0/100` rounds, `🛑 Could not open the

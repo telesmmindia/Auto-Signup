@@ -31,6 +31,9 @@ private") is terminal. A Telegram FLOOD WAIT is NOT: it's written as a
 "⏳ flood-wait, auto-retrying" marker and picked back up automatically once
 the wait expires, no manual clearing needed -- same distinction
 balance_checker.py draws between an application result and an infra block.
+A lost connection to Telegram is not a result either: the row gets a
+"⏳ connection lost, auto-retrying" marker and the next poll reconnects
+before touching it (see ensure_connected()).
 
 Setup
 -----
@@ -114,6 +117,19 @@ SPACING_SECONDS = float(os.environ.get("CHANNEL_SPACING_SECONDS", "3"))
 # this is purely so a huge "about" doesn't make the sheet unreadable.
 DESCRIPTION_LIMIT = int(os.environ.get("CHANNEL_DESCRIPTION_LIMIT", "1000"))
 
+# How hard Telethon itself tries to win back a dropped connection before it
+# gives up. Its defaults (5 tries, 1s apart) give up after ~5s of network
+# trouble; ensure_connected() covers anything longer, but every give-up costs
+# the row in flight a retry, so ride out the short blips here.
+CONNECTION_RETRIES = 10
+RETRY_DELAY_SECS = 5
+
+# What Telethon raises when the connection itself is gone -- "Cannot send
+# requests while disconnected", "Connection to Telegram failed N time(s)", a
+# request that timed out. None of it says anything about the channel being
+# looked up, so a row that hits one is left retryable, never marked ❌.
+_CONNECTION_ERRORS = (ConnectionError, TimeoutError, asyncio.TimeoutError)
+
 COL_CHANNEL, COL_TITLE, COL_USERNAME, COL_ID, COL_TYPE, COL_MEMBERS, COL_POSTS = range(1, 8)
 COL_DESCRIPTION, COL_CREATED, COL_LAST_POST, COL_FLAGS, COL_LINK, COL_STATUS = range(8, 14)
 
@@ -186,10 +202,12 @@ async def _history_stats(client, entity):
     for the single latest message answers both questions at once.
 
     Best-effort: a chat we can't read (private, restricted) leaves both blank
-    rather than failing the whole row."""
+    rather than failing the whole row. A flood wait or a lost connection is
+    NOT "can't read this chat", so those still raise -- swallowed here, a
+    dropped connection would mark the row ✅ with POSTS/LAST POST blank."""
     try:
         msgs = await client.get_messages(entity, limit=1)
-    except FloodWaitError:
+    except (FloodWaitError, *_CONNECTION_ERRORS):
         raise
     except Exception:
         return "", ""
@@ -397,7 +415,40 @@ def write_status(ws, row_idx, status):
     ws.update(values=[[status]], range_name=f"{LAST_COL}{row_idx}")
 
 
+async def ensure_connected(client):
+    """Returns True once the client is connected, reconnecting first if it
+    isn't.
+
+    Telethon retries a dropped connection a few times in the background and
+    then stops for good: the client stays disconnected and every request
+    raises "Cannot send requests while disconnected", while the process
+    itself carries on looking healthy. Nothing brings it back unless we do --
+    which is how this script once sat for days writing ❌ into every new row
+    (INCIDENTS.md 2026-12-02). connect() restarts the whole client, keepalive
+    included, and the session file still holds the login, so no code is
+    asked for.
+
+    False means Telegram is unreachable right now; the caller skips this poll
+    and tries again on the next one, leaving every row untouched."""
+    if client.is_connected():
+        return True
+    print("connection to Telegram lost -- reconnecting...")
+    try:
+        await client.connect()
+    except Exception as e:
+        print(f"reconnect failed ({type(e).__name__}: {e}) -- "
+              f"trying again in {POLL_SECONDS}s")
+        return False
+    if not client.is_connected():
+        print(f"reconnect did not take -- trying again in {POLL_SECONDS}s")
+        return False
+    print("reconnected to Telegram")
+    return True
+
+
 async def process_row(client, ws, row_idx, raw):
+    """Fetches one row and writes the result. Returns False when the rest of
+    this poll should be skipped (the connection to Telegram is gone)."""
     global _blocked_until
     ts = time.strftime("%Y-%m-%d %H:%M")
     print(f"[row {row_idx}] fetching {raw!r}...")
@@ -410,23 +461,32 @@ async def process_row(client, ws, row_idx, raw):
         mins = max(1, round(e.seconds / 60))
         print(f"[row {row_idx}] FLOOD WAIT {e.seconds}s -- pausing all lookups")
         write_status(ws, row_idx, f"⏳ {ts} flood-wait ~{mins} min, auto-retrying")
-        return
+        return True
+    except _CONNECTION_ERRORS as e:
+        # Our connection, not this channel. Leave the row retryable and stop
+        # this pass -- every later row would fail the same way -- so the next
+        # poll reconnects before trying again.
+        print(f"[row {row_idx}] connection to Telegram lost "
+              f"({type(e).__name__}: {e}) -- will reconnect and retry")
+        write_status(ws, row_idx, f"⏳ {ts} connection lost, auto-retrying")
+        return False
     except (ValueError, TypeError) as e:
         write_status(ws, row_idx, f"❌ {ts} — {str(e)[:200]}")
         print(f"[row {row_idx}] failed: {e}")
-        return
+        return True
     except RPCError as e:
         write_status(ws, row_idx, f"❌ {ts} — {type(e).__name__}: {str(e)[:180]}")
         print(f"[row {row_idx}] failed: {e}")
-        return
+        return True
     except Exception as e:
         traceback.print_exc()
         write_status(ws, row_idx, f"❌ {ts} — {str(e)[:200]}")
-        return
+        return True
 
     write_row(ws, row_idx, details, f"✅ fetched {ts}")
     print(f"[row {row_idx}] done: {details['title']!r} "
           f"({details['type']}, {details['members']} members)")
+    return True
 
 
 async def poll_once(client, ws):
@@ -446,7 +506,11 @@ async def poll_once(client, ws):
             wait = int(_blocked_until - time.time())
             print(f"flood-wait active, {wait}s left -- skipping the rest of this poll")
             return
-        await process_row(client, ws, i, raw)
+        # Checked per row, not per poll: a long sheet can outlast a connection.
+        if not await ensure_connected(client):
+            return
+        if not await process_row(client, ws, i, raw):
+            return
         await asyncio.sleep(SPACING_SECONDS)
 
 
@@ -465,7 +529,9 @@ async def run():
           f"poll={POLL_SECONDS}s spacing={SPACING_SECONDS}s session={SESSION}")
     ws = get_worksheet()
 
-    client = TelegramClient(SESSION, int(API_ID), API_HASH)
+    client = TelegramClient(SESSION, int(API_ID), API_HASH,
+                            connection_retries=CONNECTION_RETRIES,
+                            retry_delay=RETRY_DELAY_SECS)
     # First run only: asks for phone -> code -> 2FA password, then saves the
     # session file so every later run starts silently.
     await client.start()
