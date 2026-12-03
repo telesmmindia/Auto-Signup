@@ -26,6 +26,48 @@ Template:
 
 ---
 
+## 2026-12-03 — spin24star stockmarket: "the UP seat has gone blind and only a fresh seat repairs that", and a fresh seat froze too
+- **Seen as:** `[Pair #140] ⏳ Attempt 25: missed the betting window (the UP
+  table never showed a betting window in 220s while the DOWN one showed 208 --
+  the UP seat has gone blind and only a fresh seat repairs that)`. Run stopped
+  `no_open_window` at 24/50 (20:46). A re-run at 20:57, with fresh logins and
+  fresh seats, stopped at 0/26 (21:17). Its UP side read "open" on 438 of 438
+  checks, and a live table is open only about half the time.
+- **Cause:** site/provider side, not seat age. From about 20:10 the game
+  provider behind spin24star's Stock Market was dropping sessions on every pair
+  at once: #142 `cashout_partial` at 20:12, #141 frozen tables at 20:16, and
+  launches for #141/#142/#143 at 20:30 landing on the provider's own page
+  "Technical Error Occurred … Code: 2021" (`<random host>/error/2021`). It was
+  still happening at 22:34. A read-only probe (no bets) of both pair #140
+  accounts: one launch got Code 2021. The other seated and dealt normally for
+  ~30s, then its `<video>` reset (currentTime 0, readyState 0) and the banner
+  froze on "NEXT GAME SOON" for 2+ minutes, with nothing shown on screen. A
+  side frozen on "PLACE YOUR BETS" reads as open on every check.
+- **Accounts:** the same evening `Anandjain771661` (pair #143) got "You must
+  reset your password to continue" at 20:24. `Narendra3667` (pairs #101/#111)
+  and `ROHITT58677` (pair #134, played fine at 16:48) now get "Invalid
+  Username or Password". It looks like the site acting on accounts, the same
+  family as winclash's Force Reset (spin24star's casino side is winclash's
+  platform). Not chased further.
+- **Money:** nothing is staked on a missed window. Pair #140 is unchanged since
+  round 24: combined 9652 → 9546 over 24 rounds, which is about the 1% cash-out
+  fee. One real exposure: pair #142 run 274 (20:12), where `yadav76789` (UP) did
+  not cash out and rode ₹400 unhedged until the round settled.
+- **Seen before?** The same miss sequence (one side blind → drifted → other
+  side blind → both blind) happened 2026-11-26 17:00 (pair #24) and 2026-11-30
+  01:10 (pair #65). Neither was logged.
+- **Fix:** nothing to fix on our side for the provider. The bot's wording was
+  changed (`main.py`): it no longer claims a fresh seat repairs it. It now says
+  the table's live feed stopped updating, calls a side stuck on "place your
+  bets" frozen, and the stop message says a re-run that stops the same way
+  within minutes means provider trouble, so wait. Bot restarted.
+- **If it comes back:** before re-running, check the table read-only on the
+  VPS: `verify_stockmarket.py <user> <pass> --url https://spin24star.com/
+  --proxy <pool line> --secs 120`. A window every ~21s is healthy. A banner
+  held 30s+ or a Code 2021 launch means the provider is still dropping tables,
+  so wait. `grep "Technical Error" spin24star_stockmarket_bot.log | cut -c1-13 |
+  uniq -c` shows when it started.
+
 ## 2026-12-02 — channel_info.py: every row "❌ … Cannot send requests while disconnected"
 - **Seen as:** all 28 rows of the channel-details sheet (`Sheet1`, gid 0)
   STATUS `❌ 2026-12-01 00:51 — Cannot send requests while disconnected`; in

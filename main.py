@@ -5442,7 +5442,8 @@ def run_paired_hedge(banker_creds, player_creds, amount, rounds,
             #   * one side 0, the other >0  -> that seat is blind (the
             #     tournament's `blind` verdict: its table stopped rendering
             #     [data-role="circle-timer"] while still answering the DOM).
-            #     Only a fresh seat repairs it -- see CLAUDE.md on seat decay.
+            #     Seat decay is one cause; a provider dropping its live feed
+            #     is another, and then fresh seats freeze too (2026-12-03).
             #   * both >0 but both_open 0   -> the two tabs are dealing but
             #     their video has drifted more than a window apart, so they
             #     are never open at the same instant.
@@ -5618,11 +5619,26 @@ def run_paired_hedge(banker_creds, player_creds, amount, rounds,
                            f"{game.place_secs}s (~{game.place_secs // 40} full hands) -- "
                            "both seats look blind, not unlucky")
                 elif saw_b == 0 or saw_p == 0:
+                    # "Blind" used to be blamed on the seat's age ("only a
+                    # fresh seat repairs that"). On spin24star 2026-12-03 that
+                    # was wrong: the provider's live feed was dropping ~30-60s
+                    # into EVERY seat, fresh ones included, so a re-run sat out
+                    # another 20 minutes for nothing. Measured live: the blind
+                    # side's video reset and its banner froze on "NEXT GAME
+                    # SOON"; the other side often froze on "PLACE YOUR BETS",
+                    # which reads as open on nearly every check -- a live
+                    # table is open only ~half the time.
                     blind, ok = ((a, b) if saw_b == 0 else (b, a))
+                    seen = max(saw_b, saw_p)
                     why = (f"the {blind} table never showed a betting window in "
-                           f"{game.place_secs}s while the {ok} one showed "
-                           f"{max(saw_b, saw_p)} -- the {blind} seat has gone blind "
-                           "and only a fresh seat repairs that")
+                           f"{game.place_secs}s while the {ok} one showed {seen} "
+                           f"of {polls} checks -- the {blind} table's live feed "
+                           "has stopped updating")
+                    if polls and seen >= 0.9 * polls:
+                        why += (f", and the {ok} one is stuck on 'place your bets' "
+                                "(a live table is open only about half the time), "
+                                "so it has frozen too -- the game provider looks "
+                                "to be dropping the tables")
                 elif saw_both == 0:
                     why = (f"both tables opened ({a} {saw_b}, {b} {saw_p} of {polls} "
                            "checks) but never at the same moment -- their video has "
@@ -5639,7 +5655,10 @@ def run_paired_hedge(banker_creds, player_creds, amount, rounds,
                     summary["stop_reason"] = "no_open_window"
                     summary["messages"].append(
                         f"{consecutive_failures} missed betting windows in a row -- "
-                        "stopping rather than retrying indefinitely.")
+                        "stopping rather than retrying indefinitely. No bet is "
+                        "placed on a missed window. A re-run gets fresh seats; if "
+                        "it stops the same way within a few minutes, the game "
+                        "provider is dropping the tables -- wait and try later.")
                     # The only failure path that never kept any evidence. One
                     # shot of each tab says whether the seat was kicked to a
                     # lobby, sitting on a dialog, or on a table still dealing.
