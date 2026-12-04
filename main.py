@@ -5442,8 +5442,9 @@ def run_paired_hedge(banker_creds, player_creds, amount, rounds,
             #   * one side 0, the other >0  -> that seat is blind (the
             #     tournament's `blind` verdict: its table stopped rendering
             #     [data-role="circle-timer"] while still answering the DOM).
-            #     Seat decay is one cause; a provider dropping its live feed
-            #     is another, and then fresh seats freeze too (2026-12-03).
+            #     Seat decay is one cause; the live feed freezing on the
+            #     bot's connection is another, and then fresh seats freeze
+            #     too (2026-12-03: our proxy IPs, not the provider).
             #   * both >0 but both_open 0   -> the two tabs are dealing but
             #     their video has drifted more than a window apart, so they
             #     are never open at the same instant.
@@ -5621,9 +5622,13 @@ def run_paired_hedge(banker_creds, player_creds, amount, rounds,
                 elif saw_b == 0 or saw_p == 0:
                     # "Blind" used to be blamed on the seat's age ("only a
                     # fresh seat repairs that"). On spin24star 2026-12-03 that
-                    # was wrong: the provider's live feed was dropping ~30-60s
-                    # into EVERY seat, fresh ones included, so a re-run sat out
-                    # another 20 minutes for nothing. Measured live: the blind
+                    # was wrong: the live feed was dropping ~30-60s into EVERY
+                    # seat, fresh ones included, so a re-run sat out another 20
+                    # minutes for nothing. It was then blamed on the provider,
+                    # also wrong: the same table, accounts and minute dealt
+                    # normally on home broadband with no proxy, and froze
+                    # through every IP of our proxy seller, an unused one
+                    # included (INCIDENTS 2026-12-04). Measured live: the blind
                     # side's video reset and its banner froze on "NEXT GAME
                     # SOON"; the other side often froze on "PLACE YOUR BETS",
                     # which reads as open on nearly every check -- a live
@@ -5637,8 +5642,8 @@ def run_paired_hedge(banker_creds, player_creds, amount, rounds,
                     if polls and seen >= 0.9 * polls:
                         why += (f", and the {ok} one is stuck on 'place your bets' "
                                 "(a live table is open only about half the time), "
-                                "so it has frozen too -- the game provider looks "
-                                "to be dropping the tables")
+                                "so it has frozen too -- both live feeds stopped "
+                                "on the bot's connection")
                 elif saw_both == 0:
                     why = (f"both tables opened ({a} {saw_b}, {b} {saw_p} of {polls} "
                            "checks) but never at the same moment -- their video has "
@@ -5656,9 +5661,11 @@ def run_paired_hedge(banker_creds, player_creds, amount, rounds,
                     summary["messages"].append(
                         f"{consecutive_failures} missed betting windows in a row -- "
                         "stopping rather than retrying indefinitely. No bet is "
-                        "placed on a missed window. A re-run gets fresh seats; if "
-                        "it stops the same way within a few minutes, the game "
-                        "provider is dropping the tables -- wait and try later.")
+                        "placed on a missed window. If a re-run stops the same "
+                        "way within a few minutes, the live video is freezing on "
+                        "the bot's connection: check the proxy IP before blaming "
+                        "the game provider -- this table has frozen through our "
+                        "proxies while dealing normally on ordinary home internet.")
                     # The only failure path that never kept any evidence. One
                     # shot of each tab says whether the seat was kicked to a
                     # lobby, sitting on a dialog, or on a table still dealing.
