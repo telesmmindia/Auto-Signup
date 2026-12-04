@@ -26,6 +26,47 @@ Template:
 
 ---
 
+## 2026-12-04 — spin24star stockmarket: run #284 (pair #144) "the UP table's live feed has stopped updating" — the 2026-12-03 freeze, still going
+- **Seen as:** `Run #284 finished · Pair #144`, `1/30`, `🛑 Missed the betting
+  window too many times in a row`, five times `the UP table never showed a
+  betting window in 220s while the DOWN one showed 438 of 438 checks -- the UP
+  table's live feed has stopped updating, and the DOWN one is stuck on 'place
+  your bets'`. Tables ready 01:00:55, round 1 hedged 01:01:30, frozen from then
+  until the `no_open_window` stop at 01:20.
+- **Cause:** site/provider side, the same fault as 2026-12-03 below and not
+  over yet. **No spin24star Stock Market run has completed since 20:09 on
+  12-03** (runs #274–#288 all failed). Before that, dozens a day completed on
+  all four addresses. A read-only `verify_stockmarket.py` at 10:37 today, on
+  **`.114` (not the bot's `.164`) with `Anand78971`**: seated in 109s on
+  `StockMarket00001`, two normal windows (10:39:38, 10:39:51), then "NEXT GAME
+  SOON" for the remaining 2+ minutes. The table deals for ~30s after seating,
+  then freezes. Ruled out: the exit IP (all six pool lines download 10 MB at
+  ~3.7 MB/s, and the freeze reproduced on `.114`), the accounts (a different
+  account froze the same way), the VPS (load 10 on 32 cores, 93 GB free).
+- **Side effect, ours:** with one run at a time the picker always takes the
+  first free line, `.164`. So every re-run since 20:46 has spent its logins
+  there (up to 8 per failed run), and `.164` now gets `AWS WAF refused the
+  login request itself (HTTP 405, action=captcha)` (02:39, 09:52). Launches at
+  10:33–10:37 failed `game tab opened but its UI frame never loaded`.
+- **Money:** run #284 combined 9394 → 9388 (−6, the 1% cash-out fee on round 1,
+  which cashed out after 9 clicks). Nothing is staked on a missed window. Run
+  #287 (pair #146, 09:44) said `both bets landed but no cash-out window
+  appeared within 90s. Positions may still be open`. Those are ₹300 on each
+  side, opposite, and settle by themselves at the end of the round. Not
+  re-read.
+- **No comparison site:** cricmatch's Stock Market check failed earlier, at
+  `casino lobby nav failed and re-login also failed`, for `kritikabhatia177`
+  (`.186`) and `deepakthakur9874` (`.87`; its last completed run was 12-02).
+  That is a separate cricmatch problem, not chased. Check it before the next
+  cricmatch `/run`.
+- **Seen before?** yes — 2026-12-03, the entry below.
+- **Fix:** none, site/provider side. Don't keep re-running: each failed run
+  burns logins on `.164`.
+- **If it comes back:** before a `/run`, check the table read-only as in the
+  entry below (`verify_stockmarket.py … --secs 150`). Healthy is a window every
+  ~21s for the whole watch. Two windows then a stuck banner means it is still
+  broken.
+
 ## 2026-12-03 — spin24star stockmarket: "the UP seat has gone blind and only a fresh seat repairs that", and a fresh seat froze too
 - **Seen as:** `[Pair #140] ⏳ Attempt 25: missed the betting window (the UP
   table never showed a betting window in 220s while the DOWN one showed 208 --
