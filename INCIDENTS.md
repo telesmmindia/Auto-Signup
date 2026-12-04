@@ -64,7 +64,12 @@ Template:
 - **Seen before?** yes, 2026-12-03 and the entry just below. Both wrongly
   blamed the provider dropping the table for everyone.
 - **Fix:** none yet. The Stock Market bots need exit IPs from a **different
-  source**. Don't re-run on the current pool.
+  source**. Don't re-run on the current pool. The bot's own stop message no
+  longer says "the game provider is dropping the tables": it now says the
+  live video froze on the bot's connection and to check the proxy IP first
+  (`f2efa8c`). Deployed to the VPS 20:52; the spin24star and cricmatch
+  Stock Market bots were restarted while idle, the other hedge bots pick it
+  up on their next restart.
 - **If it comes back:** run `verify_stockmarket.py` twice, back to back, with
   the same account: once with no `--proxy` from a normal broadband line (the
   Mac), and once through a pool line. Healthy direct but frozen through the
