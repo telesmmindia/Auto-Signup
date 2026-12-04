@@ -384,6 +384,16 @@ class SiteProfile:
     # signup is its own page, and that page is what its _token belongs to.
     http_csrf_path: str = ""
 
+    # Lighter pages that carry the SAME session's csrf token, tried in order
+    # only when the page above errors or times out. Empty -> no fallback, the
+    # error is raised exactly as before. Added 2026-12-04: cricmatch's,
+    # starexch's and playcric's homepages all answered 500 to every
+    # connection, so every fast signup died at "Couldn't load the site" --
+    # while /append/loginpp (the signup popup's own partial, whose inline JS
+    # carries `_token: '<token>'`) answered 200 and POST /register worked
+    # normally with its token.
+    http_csrf_fallback_paths: tuple = ()
+
     # JSON `status`/`statusCode` values this site's register endpoint uses,
     # since they are not a shared convention:
     #   ok_otp_sent   -- the SMS went out, move to the OTP step

@@ -2859,13 +2859,59 @@ def http_fetch_csrf(session, site_url, proxy=None):
         except (requests.RequestException, RuntimeError):
             pass
 
-    resp = http_get_page(session, http_csrf_url(site_url), site_url, proxy)
-    resp.raise_for_status()
+    try:
+        resp = http_get_page(session, http_csrf_url(site_url), site_url, proxy)
+        resp.raise_for_status()
+    except requests.RequestException as e:
+        # The page errored or timed out. On a site that names a lighter page
+        # carrying the same token, take it from there rather than losing the
+        # signup (and the operator's number) to a broken homepage.
+        if not prof.http_csrf_fallback_paths:
+            raise
+        return _http_fetch_csrf_fallback(session, site_url, proxy, e)
     m = re.search(r'<meta name="csrf-token" content="([^"]+)"', resp.text)
     if not m:
         raise RuntimeError("csrf-token meta tag not found on the signup page "
                            "response (site markup may have changed).")
     return m.group(1)
+
+
+# The token as the signup popup's inline JS carries it: `_token: '<token>'`
+# (also `_token:"..."` / `'_token': '...'` -- all three spellings appear in
+# cricmatch's /append/loginpp).
+_CSRF_JS_RE = re.compile(r"""\b_token['"]?\s*:\s*['"]([A-Za-z0-9]{20,})['"]""")
+
+
+def _http_fetch_csrf_fallback(session, site_url, proxy, first_error):
+    """Get the csrf token from the profile's http_csrf_fallback_paths after the
+    usual page failed with `first_error`. Same session, so the cookies it
+    already picked up (laravel_session, and the btag cookie from the
+    /?btag= -> /setcookie hops, which answer before the broken page) stay with
+    it. Raises if no fallback page yields a token."""
+    prof = profile_for(site_url)
+    parts = urlsplit(site_url)
+    origin = f"{parts.scheme}://{parts.netloc}"
+    log = logging.getLogger("signup")
+    reason = "no fallback page configured"
+    for path in prof.http_csrf_fallback_paths:
+        try:
+            resp = http_get_page(session, origin + path, site_url, proxy)
+            resp.raise_for_status()
+        except requests.RequestException as e:
+            reason = f"{path} failed too: {str(e)[:80]}"
+            continue
+        m = (re.search(r'<meta name="csrf-token" content="([^"]+)"', resp.text)
+             or _CSRF_JS_RE.search(resp.text))
+        if m:
+            log.warning(f"{parts.netloc}: signup page failed "
+                        f"({str(first_error)[:100]}); took the csrf token "
+                        f"from {path} instead")
+            return m.group(1)
+        waf = resp.headers.get("x-amzn-waf-action")
+        reason = (f"{path} got an AWS WAF {waf} instead of the page -- "
+                  f"this exit IP is challenged" if waf
+                  else f"{path} carried no csrf token")
+    raise RuntimeError(f"{str(first_error)[:110]} ({reason})")
 
 
 def http_register_call(session, csrf_token, acct, site_url, otp="", timeout=20):

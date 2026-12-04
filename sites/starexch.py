@@ -90,6 +90,9 @@ PROFILE = SiteProfile(
     supports_http_fast=True,
     http_status_otp_sent=[205],
     http_status_registered=[200],
+    # The homepage 500'd site-wide on 2026-12-04 while the signup popup's own
+    # partial kept working -- see SiteProfile.http_csrf_fallback_paths.
+    http_csrf_fallback_paths=("/append/loginpp",),
     supports_free_number=False,
 
     # Confirmed live 2026-08-19.

@@ -32,6 +32,9 @@ PROFILE = SiteProfile(
     # and playcric365 got; all three are one operator's template.
     http_status_otp_sent=[205],
     http_status_registered=[200],
+    # The homepage 500'd site-wide on 2026-12-04 while the signup popup's own
+    # partial kept working -- see SiteProfile.http_csrf_fallback_paths.
+    http_csrf_fallback_paths=("/append/loginpp",),
     # Confirmed live via manual HTTP request interception (Kiwi browser +
     # its request-editor extension, 2026-07-19-ish): on an authenticated
     # session, POSTing a new phone to /send_otp_touser overwrites the

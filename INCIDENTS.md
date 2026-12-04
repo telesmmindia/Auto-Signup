@@ -26,6 +26,48 @@ Template:
 
 ---
 
+## 2026-12-04 — cricmatch signup: every signup "Couldn't load the site (check the proxy?): 500 Server Error" — cricmatch's homepage is down, the bot now works around it
+- **Seen as:** `❌ [1] Signup failed. (#9303)` right after the phone number, no
+  OTP asked. Notes on #9300–#9304 (21:19–21:25): `Couldn't load the site
+  (check the proxy?): 500 Server Error: Internal Server Error for url:
+  https://cricmatch247.com` or `... Read timed out. (read timeout=20)`.
+- **Cause:** site-side. cricmatch247's homepage (and `/exchange/...`,
+  `/live-casino`) answered `500` to every connection: the rotating proxy, the
+  fixed IPs, the VPS's own IP and home broadband alike. **starexch555 and
+  playcric365 (same platform) were down the same way.** The proxy was fine. But
+  `/append/loginpp`, the signup popup's own page, answered 200, and `POST
+  /register` worked normally: a deliberately invalid entry got cricmatch's
+  usual `{"status":201,"message":{...}}` in 0.6s, with no SMS. The bot only
+  died because the fast signup took its csrf token from the homepage.
+- **Seen before?** no. (The 2026-11-21 "Read timed out" entries were a slow
+  proxy, not a down homepage.)
+- **Fix:** `SiteProfile.http_csrf_fallback_paths`. When the token page errors
+  or times out, `http_fetch_csrf()` takes the token from `/append/loginpp`
+  instead (its inline JS carries `_token: '<token>'`). The btag cookie survives
+  because `/?btag=` → `/setcookie` answer before the broken page. Switched on
+  for cricmatch, starexch and playcric365 only; every other site is unchanged.
+  Checked from the VPS through the bot's rotating proxy, 3 of 3: token found,
+  btag cookie set, register accepted the token. Deployed by copy (main.py,
+  sites/base.py, sites/starexch.py; the same 3 lines added to the VPS's own
+  cricmatch.py and playcric365.py, which differ from git). Backups are in
+  `~/backups/csrf-fallback-20261204`. Restarted the cricmatch, playcric365 and
+  starexch signup bots at 21:46. The bot logs `took the csrf token from
+  /append/loginpp instead` each time the fallback is used.
+- **Not fixed (can't be):** the cricmatch and starexch **exchange** bots need
+  `/exchange/cricket-exchange`, which is one of the pages returning 500. They
+  will list nothing until the site recovers.
+- **Test gotcha:** about 15 quick requests from home broadband got cricmatch's
+  AWS WAF to answer `202` + `x-amzn-waf-action: challenge` with an empty body.
+  That was our testing, not the bot. The fallback now says "got an AWS WAF
+  challenge" instead of "no csrf token".
+- **Separately:** khelofun answers a bare `403` (`server: awselb/2.0`) to
+  everything, both through the rotating proxy and from home. Its signup bot
+  hasn't been used since 11-22. Not chased.
+- **If it comes back:** curl `/` and `/append/loginpp` on the site. If the
+  homepage is 5xx and the popup page is 200, the fallback is already handling
+  it; grep the bot log for `took the csrf token`. If `/append/loginpp` fails
+  too, the site is fully down and nothing on our side will help.
+
 ## 2026-12-04 — spin24star + cricmatch stockmarket: the "provider freeze" is our PROXY IPs, not the table (corrects the two entries below)
 - **Seen as:** the same symptoms as the two entries below: the table deals for
   ~30s, then the banner sticks on "NEXT GAME SOON" or "PLACE YOUR BETS"; Code
