@@ -26,6 +26,50 @@ Template:
 
 ---
 
+## 2026-12-04 — spin24star + cricmatch stockmarket: the "provider freeze" is our PROXY IPs, not the table (corrects the two entries below)
+- **Seen as:** the same symptoms as the two entries below: the table deals for
+  ~30s, then the banner sticks on "NEXT GAME SOON" or "PLACE YOUR BETS"; Code
+  2021 launches; `game tab opened but its UI frame never loaded`.
+- **Cause:** the Evolution game stops updating when it is reached **through our
+  residential proxy seller's IPs** (51.194.232.x / 51.146.x, ISP "Lumina
+  broadband UAB"). The table itself is fine. Read-only `verify_stockmarket.py`,
+  4-minute watches, 12:30–12:51, on the same table `StockMarket00001`, with bot
+  accounts:
+
+  | path | result |
+  |---|---|
+  | Mac, home broadband, no proxy, visible browser (`Vicki5466`) | **11 windows**, one every ~21s |
+  | Mac, home broadband, no proxy, headless (`yadav76789`) | **12 windows** |
+  | VPS via `51.146.2.36` (`Rajesh74677`) | 2 windows, then stuck on "PLACE YOUR BETS" |
+  | VPS via `.186` (`Vikki62717`) | Code 2021 launch |
+  | Mac via `51.146.2.36` (`Abhaypatel781871`) | `game tab opened but its UI frame never loaded` |
+  | Mac via `51.146.1.77`, **never used by this bot** (`Vicki5466` again) | 1 window, then stuck |
+
+  So it is not the accounts, not headless Chromium and not the VPS. It is the
+  whole IP batch, not just the lines this bot bet from.
+- **The proxy itself is healthy.** Through `51.146.2.36` a 75s download held 400
+  KB/s, and a websocket stayed open 120s (40/40 echoes). So the most likely
+  cause is the game provider degrading that IP range since ~20:09 on 12-03.
+  That isn't proven; we can't see their side.
+- **cricmatch is hit too:** stockmarket run #216 (pair #125, 10:48, via
+  `51.146.3.8`): bets landed, the countdown froze at "PLACE YOUR BETS 1", and
+  the run stopped `no_cashout_window`. Its last completed run was 12-02 14:52
+  (50/50).
+- **Can't test the VPS without a proxy:** spin24star answers `403 Forbidden` to
+  the VPS's own IP.
+- **Test gotcha:** in Playwright, a websocket opened from a blank page through
+  an authenticated proxy fails at once (code 1006), because Chromium has no
+  cached proxy login yet. That is not the proxy failing. Load a normal page
+  first.
+- **Seen before?** yes, 2026-12-03 and the entry just below. Both wrongly
+  blamed the provider dropping the table for everyone.
+- **Fix:** none yet. The Stock Market bots need exit IPs from a **different
+  source**. Don't re-run on the current pool.
+- **If it comes back:** run `verify_stockmarket.py` twice, back to back, with
+  the same account: once with no `--proxy` from a normal broadband line (the
+  Mac), and once through a pool line. Healthy direct but frozen through the
+  proxy means it's the IP range again.
+
 ## 2026-12-04 — spin24star stockmarket: run #284 (pair #144) "the UP table's live feed has stopped updating" — the 2026-12-03 freeze, still going
 - **Seen as:** `Run #284 finished · Pair #144`, `1/30`, `🛑 Missed the betting
   window too many times in a row`, five times `the UP table never showed a
@@ -33,8 +77,10 @@ Template:
   table's live feed has stopped updating, and the DOWN one is stuck on 'place
   your bets'`. Tables ready 01:00:55, round 1 hedged 01:01:30, frozen from then
   until the `no_open_window` stop at 01:20.
-- **Cause:** site/provider side, the same fault as 2026-12-03 below and not
-  over yet. **No spin24star Stock Market run has completed since 20:09 on
+- **Cause:** ⚠️ **Superseded by the entry above. It is our proxy IP range, not
+  the table. "Ruled out the exit IP" below was wrong: the test only compared IPs
+  from the same batch.** Originally written: site/provider side, the same fault
+  as 2026-12-03 below and not over yet. **No spin24star Stock Market run has completed since 20:09 on
   12-03** (runs #274–#288 all failed). Before that, dozens a day completed on
   all four addresses. A read-only `verify_stockmarket.py` at 10:37 today, on
   **`.114` (not the bot's `.164`) with `Anand78971`**: seated in 109s on
@@ -74,7 +120,10 @@ Template:
   `no_open_window` at 24/50 (20:46). A re-run at 20:57, with fresh logins and
   fresh seats, stopped at 0/26 (21:17). Its UP side read "open" on 438 of 438
   checks, and a live table is open only about half the time.
-- **Cause:** site/provider side, not seat age. From about 20:10 the game
+- **Cause:** ⚠️ **Superseded 2026-12-04 (two entries up). Through a normal
+  broadband line the table deals fine. It freezes only through our proxy
+  seller's IPs.** Originally written: site/provider side, not seat age. From
+  about 20:10 the game
   provider behind spin24star's Stock Market was dropping sessions on every pair
   at once: #142 `cashout_partial` at 20:12, #141 frozen tables at 20:16, and
   launches for #141/#142/#143 at 20:30 landing on the provider's own page
