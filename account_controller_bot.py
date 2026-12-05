@@ -106,9 +106,17 @@ BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
 API_ID = int(os.environ.get("TELEGRAM_API_ID", "0") or "0")
 API_HASH = os.environ.get("TELEGRAM_API_HASH", "").strip()
 DB_PATH = os.environ.get("CONTROLLER_DB", "controller_accounts.db").strip()
-# Seconds to wait between accounts when a command fans out over all of them.
-# Telegram rate-limits per account, so a small gap keeps a big batch safe.
+# Fan-out commands (/viewall etc.) run this many accounts CONCURRENTLY per
+# batch, then pause ALL_SPACING_SECS before the next batch. Bigger batch = the
+# whole job finishes faster; the pause keeps Telegram's per-account rate limits
+# happy. Because the account clients stay connected (see CLIENTS below), each
+# action in a batch is just one request, so concurrency is cheap.
+BATCH_SIZE = int(os.environ.get("CONTROLLER_BATCH_SIZE", "10") or "10")
 ALL_SPACING_SECS = float(os.environ.get("CONTROLLER_ALL_SPACING_SECS", "2") or "2")
+# How often the keepalive loop checks every account is still connected and
+# reconnects any that dropped. Telethon also auto-reconnects on its own; this
+# is the backstop that keeps accounts "actively polled" / online.
+KEEPALIVE_SECS = float(os.environ.get("CONTROLLER_KEEPALIVE_SECS", "60") or "60")
 
 _master_raw = os.environ.get("MASTER_ADMIN_ID", "")
 MASTER_IDS = {int(x) for x in _master_raw.replace(",", " ").split() if x.strip().isdigit()}
@@ -202,27 +210,92 @@ def remove_account(acc_id):
 
 def _new_client(session_str=""):
     """A Telethon client bound to the current running asyncio loop (the one
-    python-telegram-bot runs handlers in)."""
-    return TelegramClient(StringSession(session_str), API_ID, API_HASH)
+    python-telegram-bot runs handlers in). auto_reconnect keeps it online."""
+    return TelegramClient(
+        StringSession(session_str), API_ID, API_HASH,
+        auto_reconnect=True, connection_retries=None, retry_delay=2,
+    )
 
 
-@asynccontextmanager
-async def account_client(acc_row):
-    """Connect the stored account, yield the client, always disconnect."""
-    client = _new_client(acc_row["session"])
-    await client.connect()
-    try:
-        if not await client.is_user_authorized():
-            raise RuntimeError(
-                f"account '{acc_row['label']}' is no longer authorized "
-                f"(logged out or session revoked) -- remove and re-add it"
-            )
-        yield client
-    finally:
+# --------------------------------------------------------------------------- #
+# Live client pool. Every logged-in account is connected once and STAYS
+# connected -- Telethon keeps the MTProto link open and receives updates, so
+# the account shows as online/active and each action is a single request with
+# no reconnect. CLIENTS maps account id -> connected TelegramClient.
+# --------------------------------------------------------------------------- #
+CLIENTS = {}
+
+
+async def ensure_client(acc_row):
+    """Return the pooled, connected, authorized client for this account,
+    creating/connecting it on first use. Raises if the session is dead."""
+    acc_id = acc_row["id"]
+    client = CLIENTS.get(acc_id)
+    if client is None:
+        client = _new_client(acc_row["session"])
+        CLIENTS[acc_id] = client
+    if not client.is_connected():
+        await client.connect()
+    if not await client.is_user_authorized():
         try:
             await client.disconnect()
         except Exception:
             pass
+        CLIENTS.pop(acc_id, None)
+        raise RuntimeError(
+            f"account '{acc_row['label']}' is no longer authorized "
+            f"(logged out or session revoked) -- remove and re-add it"
+        )
+    return client
+
+
+async def drop_client(acc_id):
+    """Disconnect and forget a pooled client (used when an account is removed)."""
+    client = CLIENTS.pop(acc_id, None)
+    if client:
+        try:
+            await client.disconnect()
+        except Exception:
+            pass
+
+
+@asynccontextmanager
+async def account_client(acc_row):
+    """Yield the pooled connected client for this account. It is NOT
+    disconnected afterwards -- it stays live in the pool."""
+    client = await ensure_client(acc_row)
+    yield client
+
+
+async def connect_all_accounts():
+    """Bring every stored account online at startup."""
+    rows = list_accounts()
+    for r in rows:
+        try:
+            await ensure_client(r)
+            log.info("online: account %s (%s)", r["id"], r["label"])
+        except Exception as e:
+            log.warning("could not connect account %s (%s): %s", r["id"], r["label"], e)
+
+
+async def keepalive_loop():
+    """Backstop that keeps every account connected. Telethon auto-reconnects on
+    its own; this recovers a hard drop and connects anything not yet online."""
+    while True:
+        try:
+            await asyncio.sleep(KEEPALIVE_SECS)
+            for r in list_accounts():
+                c = CLIENTS.get(r["id"])
+                if c is None or not c.is_connected():
+                    try:
+                        await ensure_client(r)
+                        log.info("keepalive reconnected account %s (%s)", r["id"], r["label"])
+                    except Exception as e:
+                        log.warning("keepalive: account %s failed: %s", r["id"], e)
+        except asyncio.CancelledError:
+            break
+        except Exception as e:
+            log.warning("keepalive loop error: %s", e)
 
 
 # --------------------------------------------------------------------------- #
@@ -414,6 +487,7 @@ async def cmd_removeaccount(update, context):
     if not acc:
         await reply(update, "No account with that number.")
         return
+    await drop_client(acc["id"])
     remove_account(acc["id"])
     await reply(update, f"Removed <b>{_esc(acc['label'] or acc['phone'])}</b> and deleted its session.")
 
@@ -505,8 +579,9 @@ async def _login_finish(update, st):
     label = (me.first_name or "") + ((" " + me.last_name) if me.last_name else "")
     label = label.strip() or (("@" + me.username) if me.username else st["phone"])
     session_str = client.session.save()
-    await client.disconnect()
     acc_id = add_account(label, st["phone"], me.id, session_str)
+    # Keep this freshly-authorized client live in the pool -- no reconnect needed.
+    CLIENTS[acc_id] = client
     pending.pop(update.effective_user.id, None)
     await reply(
         update,
@@ -853,24 +928,40 @@ async def cmd_react(update, context):
 
 
 async def _fan_out(update, action_name, per_account):
-    """Run per_account(client) over EVERY stored account, with spacing, and
-    report an ok/failed tally. per_account must be an async fn taking a client."""
+    """Run per_account(client) over EVERY stored account, BATCH_SIZE accounts
+    concurrently per batch, and report an ok/failed tally. per_account must be
+    an async fn taking a client."""
     rows = list_accounts()
     if not rows:
         await reply(update, "No accounts logged in.")
         return
-    await reply(update, f"Running <b>{action_name}</b> on {len(rows)} account(s)…")
-    ok, fails = 0, []
-    for r in rows:
+    await reply(
+        update,
+        f"Running <b>{action_name}</b> on {len(rows)} account(s), "
+        f"{BATCH_SIZE} at a time…",
+    )
+
+    async def run_one(r):
         try:
-            async with account_client(r) as client:
-                await per_account(client)
-            ok += 1
+            client = await ensure_client(r)
+            await per_account(client)
+            return (True, r, None)
         except FloodWaitError as e:
-            fails.append(f"{_esc(r['label'])}: flood wait {e.seconds}s")
+            return (False, r, f"flood wait {e.seconds}s")
         except Exception as e:
-            fails.append(f"{_esc(r['label'])}: {_esc(e)}")
-        await asyncio.sleep(ALL_SPACING_SECS)
+            return (False, r, str(e))
+
+    ok, fails = 0, []
+    for i in range(0, len(rows), BATCH_SIZE):
+        batch = rows[i : i + BATCH_SIZE]
+        results = await asyncio.gather(*(run_one(r) for r in batch))
+        for success, r, err in results:
+            if success:
+                ok += 1
+            else:
+                fails.append(f"{_esc(r['label'])}: {_esc(err)}")
+        if i + BATCH_SIZE < len(rows):
+            await asyncio.sleep(ALL_SPACING_SECS)
     msg = [f"✅ {action_name}: {ok}/{len(rows)} succeeded."]
     if fails:
         msg.append("\n<b>Failed:</b>")
@@ -986,6 +1077,19 @@ async def _post_init(app):
         BotCommand("help", "show help"),
     ]
     await app.bot.set_my_commands(cmds)
+    # Bring every stored account online, then start the keepalive backstop.
+    await connect_all_accounts()
+    app.bot_data["keepalive_task"] = asyncio.create_task(keepalive_loop())
+    log.info("accounts online: %d/%d", len(CLIENTS), len(list_accounts()))
+
+
+async def _post_shutdown(app):
+    task = app.bot_data.get("keepalive_task")
+    if task:
+        task.cancel()
+    for acc_id in list(CLIENTS.keys()):
+        await drop_client(acc_id)
+    log.info("all accounts disconnected.")
 
 
 def main():
@@ -997,7 +1101,13 @@ def main():
         sys.exit("MASTER_ADMIN_ID is not set.")
     init_db()
 
-    app = Application.builder().token(BOT_TOKEN).post_init(_post_init).build()
+    app = (
+        Application.builder()
+        .token(BOT_TOKEN)
+        .post_init(_post_init)
+        .post_shutdown(_post_shutdown)
+        .build()
+    )
 
     app.add_handler(CommandHandler("start", cmd_start))
     app.add_handler(CommandHandler("help", cmd_help))
