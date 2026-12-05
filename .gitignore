@@ -6,6 +6,8 @@ credentials.log
 # Bot logs: telegram's request lines carry the bot TOKEN in the URL.
 *.log
 accounts.db
+# account controller bot: holds Telethon StringSessions = full account access
+controller_accounts.db
 admins.json
 admins.*.json
 admin_phones.json
