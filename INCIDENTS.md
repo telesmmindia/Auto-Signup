@@ -26,6 +26,37 @@ Template:
 
 ---
 
+## 2026-12-07 — spin24star stockmarket: run on pair #156 "the UP table's live feed has stopped updating" — the proxy-IP freeze, day 5
+- **Seen as:** `[Pair #156] ⏳ Attempt 1: missed the betting window (the UP
+  table never showed a betting window in 220s while the DOWN one showed 392 of
+  438 checks -- the UP table's live feed has stopped updating), retrying (0/70
+  hedged so far)...`. `/run 156 100 70` at 05:06, through
+  `51.194.232.164:45244`.
+- **Cause:** unchanged from 2026-12-04 — the Evolution table freezes when it is
+  reached through our residential seller's IPs. Re-checked today with the very
+  account that froze (`98306…227`, the UP side of pair #156), read-only
+  `verify_stockmarket.py --secs 150` from the Mac on home broadband, no proxy:
+  seated in 80s on `StockMarket00001`, balance 7449, and **8 betting windows in
+  150s**, one every ~21s, cycling cleanly between "PLACE YOUR BETS" and "NEXT
+  GAME SOON" for the whole watch. So it is not the account, not the table and
+  not the engine. The proxy half could not be re-run here —
+  `proxies.residential.txt` is VPS-only — but the healthy direct read is the
+  half that settles it.
+- **Seen before?** yes — 2026-12-04 (twice) and 2026-12-03. Still no completed
+  spin24star Stock Market run since 20:09 on 12-03.
+- **Money:** nothing staked. A missed window places no bet; the run stopped
+  before round 1.
+- **Fix:** none available on our side. **Stop re-running the Stock Market bots
+  on this pool** — each failed run spends up to 8 logins on one line and walks
+  it into the AWS WAF login block (see 12-04). They need exit IPs from a
+  different seller; the current pool is 51.194.232.x / 51.146.x, all one batch
+  ("Lumina broadband UAB").
+- **If it comes back after new IPs are bought:** run
+  `verify_stockmarket.py <user> <pass> --url https://spin24star.com/ --secs 150`
+  with no proxy, then the same with `--proxy <new line>`. Healthy is a window
+  every ~21s on both. Healthy direct but frozen through the proxy means the new
+  range is flagged too.
+
 ## 2026-12-04 — cricmatch signup: every signup "Couldn't load the site (check the proxy?): 500 Server Error" — cricmatch's homepage is down, the bot now works around it
 - **Seen as:** `❌ [1] Signup failed. (#9303)` right after the phone number, no
   OTP asked. Notes on #9300–#9304 (21:19–21:25): `Couldn't load the site
