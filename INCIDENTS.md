@@ -26,6 +26,26 @@ Template:
 
 ---
 
+## 2026-12-07 — proxies.txt (DataImpulse residential): every connection `407 USER_BLOCKED`
+- **Seen as:** `curl -x <proxies.txt line> https://api.ipify.org` → `HTTP/1.1
+  407 USER_BLOCKED`, `CONNECT tunnel failed`. Same on sticky ports 10000 and
+  10001. An https target alone just shows curl code 000 with no reason — use
+  `-v` (or a plain-http target) to see the 407.
+- **Cause:** account-side at DataImpulse. **Not** traffic exhaustion (that
+  answers `407 TRAFFIC_EXHAUSTED`, seen on the mobile logins 2026-11-11) — the
+  user is blocked.
+- **Seen before?** no for this login. The mobile logins were 407
+  TRAFFIC_EXHAUSTED on 2026-11-11.
+- **Who depends on it:** spin24star signup's **last-resort** `/proxypool`
+  entry, and the khelstake24 / starexch555 **exchange** bots use this gateway.
+  Signups are fine (their main is the rotating DataImpulse mobile login); check
+  the two exchange bots.
+- **Fix:** none made — it needs the DataImpulse account sorted out, or the
+  entry dropping. Recorded while looking for a second proxy to test the Stock
+  Market freeze against; there isn't one on the Mac.
+- **If it comes back:** `curl -v -x <line> http://api.ipify.org` and read the
+  407 reason word. `USER_BLOCKED` is the dashboard/billing, not us.
+
 ## 2026-12-07 — spin24star stockmarket: run on pair #156 "the UP table's live feed has stopped updating" — the proxy-IP freeze, day 5
 - **Seen as:** `[Pair #156] ⏳ Attempt 1: missed the betting window (the UP
   table never showed a betting window in 220s while the DOWN one showed 392 of
