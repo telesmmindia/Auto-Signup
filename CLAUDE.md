@@ -117,6 +117,18 @@ line, with `.95` last; winclash's tournament env leaves `.95` out entirely.
 The exchange bots and the tournament watchers read the list only at startup,
 so a pool change needs a restart; Mines re-reads it on every `/run`.
 
+**`.184`, `.186`, `.87` and `.114` died 2026-12-08** (`Connection refused`)
+and were replaced 1:1, in place, by four of the six **Geonix** proxies — a
+**different seller** (103.x, port 59100, one login, `proxies.geonix.txt` on
+the VPS): `.184→103.171.77.154`, `.186→103.163.54.207`,
+`.87→103.171.77.222`, `.114→103.25.1.111`. `103.163.55.6` and
+`103.204.22.197` are spare; **`.197` is a datacenter IP** (`hosting:true`),
+so keep it off cricmatch. All six served 200 on every site here except
+khelofun, which since 2026-12-08 Cloudflare-challenges every client, proxied
+or not. Dead IPs linger in pools, envs and settings files long after a bot
+stops using them — grep every live config, not just `proxies.residential.txt`
+(INCIDENTS 2026-12-08).
+
 **Rotating INDIAN proxies now run the signup bots (2026-11-11).** The fixed
 IPs are not enough for signups: on the new IPs cricmatch took **2** and
 khelofun **4** signups in ~3 minutes before each IP was cut off, and the

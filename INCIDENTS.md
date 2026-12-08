@@ -26,6 +26,30 @@ Template:
 
 ---
 
+## 2026-12-08 — four residential proxies dead; idle spare proxies swapped in
+- **Seen as:** `ERR_TUNNEL_CONNECTION_FAILED` / curl `Connection refused` on
+  51.194.232.184, .186, .87 and .114. They were still in 17 live configs:
+  the ONLY proxy of the cricmatch and winclash baccarat bots, ALL of the
+  cricmatch and starexch balance checkers' `BALANCE_CHECK_PROXIES`, 4 of 10
+  `TOURNAMENT_PROXIES`, 4 of 10 lines of `proxies.residential.txt` (exchange
+  bots: 30 proxy errors on cricmatch-exch, 72 on the Instamatch one).
+- **Cause:** proxy-side — the four stopped accepting connections. The six
+  "Geonix" spares (103.x, port 59100, a different seller) had sat unused
+  since the signup bots moved to the rotating mobile proxy in mid-November.
+- **Seen before?** no.
+- **Fix:** swapped 1:1 in every live config on the VPS (backups in
+  `~/backups/20261208-geonix/`): .184→103.171.77.154, .186→103.163.54.207,
+  .87→103.171.77.222, .114→103.25.1.111. Restarted the idle programs that read
+  proxies only at startup (both baccarat bots, both balance checkers, all four
+  tournament watchers, the cricmatch/Instamatch/playinmatch exchange bots).
+  103.163.55.6 and 103.204.22.197 (a datacenter IP, keep off cricmatch) are
+  spare. List: `proxies.geonix.txt` on the VPS.
+- **Also seen:** khelofun now answers EVERY client — direct, 51.x and 103.x
+  alike — with Cloudflare's `403` "Just a moment…" (`cf-mitigated:
+  challenge`). Site-side, not a proxy fault; not yet handled.
+- **If it comes back:** curl each proxy to `ip-api.com` from the VPS, then
+  grep every live config for the dead IP — old ones linger in pools and envs.
+
 ## 2026-12-08 — funcrash baccarat bot: no reply to `/pair` or `/start`; older runs "the two sides landed unequally (₹100 vs ₹500)"
 - **Seen as:** the "Fun crash baccarat" bot answered nothing. Its last runs
   (#5 at ₹300, #6 at ₹500, pair Alok/Veronika, 2026-11-02) each said
