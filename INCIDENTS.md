@@ -26,6 +26,37 @@ Template:
 
 ---
 
+## 2026-12-08 — VPS: CPU "going very high" (load 30–37 on 32 cores)
+- **Seen as:** `load average: 29.94, 37.37, 34.67` on the 32-core VPS; the
+  Auto-Signup bots were suspected.
+- **Cause:** not the always-on Auto-Signup bots — together they sampled at
+  ~0–1%. Two things:
+  1. A one-off `verify_baccarat.py` run on funcrash. Its Chromium GPU process
+     alone took **6–14 cores** (591–1388% in live samples): the VPS has no GPU,
+     so Chromium runs with `--use-angle=swiftshader-webgl` and draws the
+     Evolution live-dealer table on the CPU. Any bot holding a live table open
+     (baccarat, Stock Market, tournament, Mines) costs the same while it is
+     open. Once that run exited the whole box fell to ~17% (539% of 3200%).
+  2. Steady load from OTHER projects: webhook-custom-autoviews order
+     processors (PM2, ~2–3.4 cores), MySQL (~1.5–2.7 cores; its clients are
+     reseller, forwardbot, ServicesBot and the Telesmm backend — Auto-Signup
+     uses SQLite), and `~/insta-auto/bot.py` pinned at exactly one core since
+     18:26: two signup threads spinning forever in Patchright's `_sync` wait
+     loop (`while not task.done(): self._dispatcher_fiber.switch()`) after
+     their browser driver was shut down under them. `do_signup()` starts with
+     `cleanup_browser()`, which closes whatever browser the ONE shared
+     `session` dict holds — another signup's, from the wrong thread — so a
+     second signup started 48s after the first killed it mid-call.
+- **Seen before?** no.
+- **Fix:** none needed in Auto-Signup. insta-auto (separate project): a
+  restart frees the core; the real fix is refusing a second signup while one
+  is running. Not restarted yet — the owner's call.
+- **If it comes back:** sample CPU live over a few seconds — `ps %CPU` is a
+  lifetime average and hides spikes — and charge each `chrome-headless-shell`
+  to its parent process: Chromium lives under `~/.cache/ms-playwright`, so it
+  never shows the project path. Look for a long `verify_*`/`probe_*` run or
+  open live tables first.
+
 ## 2026-12-08 — four residential proxies dead; idle spare proxies swapped in
 - **Seen as:** `ERR_TUNNEL_CONNECTION_FAILED` / curl `Connection refused` on
   51.194.232.184, .186, .87 and .114. They were still in 17 live configs:
