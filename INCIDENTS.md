@@ -26,6 +26,50 @@ Template:
 
 ---
 
+## 2026-12-08 — funcrash baccarat: Pair #8 "the Player table's live feed has stopped updating" — the Evolution/Lumina freeze, now on baccarat too; moved to Geonix
+- **Seen as:** `[Pair #8] ⏳ Attempt 1: missed the betting window (the Player
+  table never showed a betting window in 150s while the Banker one showed 33 of
+  298 checks -- the Player table's live feed has stopped updating)`, then
+  attempts 2–5 `neither table showed a betting window ... both seats look
+  blind`. Seated fine (17:37 and 20:25), hedged round 1 at 20:26, then froze.
+- **Cause:** the SAME fault as the spin24star/cricmatch Stock Market freeze —
+  Evolution degrades our residential seller's IP range (51.194.232.x /
+  51.146.x, "Lumina broadband UAB"). funcrash baccarat was on `51.146.1.77`.
+  Not a ban, not seat decay, not the account. **Rotating proxies do NOT fix a
+  live game** (the table holds one continuous feed from one IP; a rotating
+  gateway changes IP per connection and would drop the feed) — the operator
+  asked for rotating; that is the wrong tool here.
+- **Seen before?** yes — 2026-12-03 / 12-04 / 12-07 (Stock Market). First time
+  confirmed on **baccarat** and on **funcrash**.
+- **Money:** safe. Only round 1 hedged (nets ~0); a missed window stakes
+  nothing.
+- **Fix:** moved funcrash baccarat to the **Geonix** pool (different seller,
+  103.x). Read-only `verify_baccarat.py` proved Geonix deals Evolution cleanly
+  where Lumina freezes: `103.25.1.111` → seat 40s, **5 windows/150s**;
+  `103.171.77.222` → seat 52s, **3 windows/120s**, both on
+  `table nx7ecktjzywdqwwt`, no freeze. (`103.171.77.154` gave a CapSolver 400
+  on the WAF solve and `103.163.54.207` a login fail — IP/account-specific, not
+  used.) `.111` is already **winclash baccarat's** IP, so funcrash was put on
+  **`.222`** to avoid two live-table bots sharing one exit IP.
+  `bot_settings.funcrash.gameplay.json` proxy → `103.171.77.222:59100`; backup
+  in `~/backups/funcrash-geonix-20261208/`. A full 30/30 Pair #8 run had
+  already completed on `.111` before the move, confirming the fix in
+  production. The bot's tmux auto-restart wrapper is now a script,
+  `.run_funcrash_gameplay.sh` (the old inline wrapper's window was closed when
+  it was restarted); window 46 "funcrash baccarat" respawns it.
+- **Separately — funcrash SIGNUP sends NO btag (referral uncredited):**
+  `.env.funcrash.signup` has `BOT_SITE_URL=https://funcrash.com/` (no
+  `?btag=`), and `bot_settings.funcrash.signup.json` `url` is `None`, so every
+  signup enters anonymously and nothing is credited. The btag plumbing
+  (`tracking_cookie="btag"`) is correct; only the code is missing. Fix: set the
+  funcrash affiliate code via `/btag <code>` in the signup bot (no restart) or
+  in `BOT_SITE_URL`. **The code is not in the repo — ask the operator.**
+- **If it comes back:** `verify_baccarat.py <user> <pass> --url
+  https://funcrash.com/ --secs 150` with no proxy (healthy ≈ a window every
+  ~21s), then the same with `--proxy <geonix line>`. Healthy direct but frozen
+  through Geonix means Evolution flagged the Geonix range too → need yet
+  another seller. Rotating is never the answer for a live table.
+
 ## 2026-12-08 — VPS: CPU "going very high" (load 30–37 on 32 cores)
 - **Seen as:** `load average: 29.94, 37.37, 34.67` on the 32-core VPS; the
   Auto-Signup bots were suspected.
