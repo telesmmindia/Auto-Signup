@@ -92,9 +92,18 @@ Template:
      `session` dict holds — another signup's, from the wrong thread — so a
      second signup started 48s after the first killed it mid-call.
 - **Seen before?** no.
-- **Fix:** none needed in Auto-Signup. insta-auto (separate project): a
-  restart frees the core; the real fix is refusing a second signup while one
-  is running. Not restarted yet — the owner's call.
+- **Also found — insta-auto was killing OUR browsers:** every insta-auto
+  signup and every `/cancel` there ran `pkill -f 'chrome.*--remote-debugging'`,
+  which matches EVERY Playwright Chromium the `skibidi` user owns (Playwright
+  launches with `--remote-debugging-pipe`) — so an Instagram signup could kill
+  an Auto-Signup signup, live table or tournament seat mid-flight. Checked
+  live: the pattern matched a running Auto-Signup Chromium. No Auto-Signup log
+  showed a kill at today's insta-auto signup times (18:26-18:31).
+- **Fix:** none needed in Auto-Signup. insta-auto (separate project, VPS
+  copy patched 23:45, backup `bot.py.bak-20261208-234513-cpufix`): one
+  browser job at a time, only the owning thread closes its browser (others
+  set `cancel_event`), and the pkill replaced by a kill scoped to processes
+  whose cwd is `~/insta-auto`. Restarted: 1% CPU.
 - **If it comes back:** sample CPU live over a few seconds — `ps %CPU` is a
   lifetime average and hides spikes — and charge each `chrome-headless-shell`
   to its parent process: Chromium lives under `~/.cache/ms-playwright`, so it
