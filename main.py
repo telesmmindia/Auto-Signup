@@ -4816,9 +4816,31 @@ def _open_game_direct(page, prof, tile_text, site_url=None):
         f"{': ' + why if why else ''}")
 
 
+def _solve_game_tab_wall(walled, site_url, proxy=None):
+    """Mint and cache a token for a game-launch tab that the WAF answered.
+
+    `walled` is the GameTabWalled exception, whose still-open page carries
+    the challenge. Raises RuntimeError with a plain reason if there is no
+    CapSolver key, no readable challenge, or the solve fails. Same steps
+    mines._open_once has used on funcrash since 2026-10-31."""
+    if not capsolver_key():
+        raise RuntimeError("the game tab is WAF-walled and CAPSOLVER_API_KEY "
+                           "is not set")
+    try:
+        body = walled.page.content() if walled.page else ""
+    except Exception:
+        body = ""
+    challenge = parse_aws_waf_challenge(body) if body else None
+    if not challenge:
+        raise RuntimeError("the game tab is WAF-walled but its challenge "
+                           "parameters could not be read")
+    token = solve_aws_waf_token(site_url or SITE_URL, challenge, proxy=proxy)
+    cache_waf_token(site_url or SITE_URL, token, proxy)
+
+
 def _open_table_for(browser, username, password, site_url, category, tile_text,
                     proxy_conf=None, progress=None, label="", game=None,
-                    proxy=None):
+                    proxy=None, _wall_retry=False):
     """Log a fresh context into `username` and open the given live table.
     Returns (context, main_page, game_page, frame) or raises RuntimeError with
     a human-readable reason. Caller owns closing the context. `proxy_conf` is a
@@ -4843,6 +4865,11 @@ def _open_table_for(browser, username, password, site_url, category, tile_text,
     # headless Chromium's default user agent, so without the profile's UA the
     # login below never even gets served a page. No-op for the other sites.
     context = new_site_context(browser, site_url or SITE_URL, proxy_conf=proxy_conf)
+    if _wall_retry:
+        # The previous attempt's game tab was walled and a token was solved
+        # for it. A token only works in a context that has carried it since
+        # its FIRST navigation, so it goes in before anything loads.
+        seed_waf_token(context, site_url or SITE_URL, proxy)
     page = context.new_page()
     if prof.waf_on_navigation:
         # Get past the navigation interstitial FIRST. login() would otherwise
@@ -4905,6 +4932,32 @@ def _open_table_for(browser, username, password, site_url, category, tile_text,
         progress(f"🃏 Opening {want}{tag}…")
         try:
             game_page = _open_game_direct(page, prof, want, site_url)
+        except GameTabWalled as e:
+            # funcrash (2026-12-08): the entry and login were clean, so no
+            # token had been minted, and the /casinoRedirect tab alone got the
+            # hard captcha. Retrying without a token just meets the same wall,
+            # which is how every /run setup attempt failed. Solve it once and
+            # replay the token from a FRESH context -- the challenged context
+            # would still be refused. One retry only: a wall that survives a
+            # solved token means the exit IP is flagged, and every further
+            # attempt spends a login against the per-IP limit.
+            if _wall_retry:
+                context.close()
+                raise RuntimeError(
+                    f"the {want!r} game tab is still WAF-walled after a solved "
+                    f"token -- this exit IP is flagged; use another proxy "
+                    f"(for {username})")
+            progress(f"🧩 Game tab was walled -- solving it and retrying{tag}…")
+            try:
+                _solve_game_tab_wall(e, site_url, proxy=proxy)
+            except RuntimeError as solve_err:
+                context.close()
+                raise RuntimeError(f"{solve_err} (for {username})")
+            context.close()
+            return _open_table_for(browser, username, password, site_url,
+                                   category, tile_text, proxy_conf=proxy_conf,
+                                   progress=progress, label=label, game=game,
+                                   proxy=proxy, _wall_retry=True)
         except RuntimeError as e:
             context.close()
             raise RuntimeError(f"{e} (for {username})")

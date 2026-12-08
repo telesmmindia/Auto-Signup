@@ -631,8 +631,16 @@ with the ids re-read rather than a new mapping:
   "Baccarat A ₹100–500,000"). Both bet spots present, 2 betting windows in 60s
   on a ~35s cycle. **No engine change was needed** — the table is the ordinary
   Evolution client.
-- **No bet has been placed here yet.** Do one `/run <pair> 100 1` and read
-  `/runlog` before scaling.
+- **Bets have run here since** (run #4: 120/120 rounds at ₹100, 2026-10-29).
+  Runs #5/#6 (2026-11-02) landed ₹100 vs ₹500 only because the Mac process
+  predated the chip-selection fix — see INCIDENTS 2026-12-08.
+- **The baccarat LAUNCH tab gets its own WAF wall**, exactly like Mines' (a
+  clean entry and login, then `/casinoRedirect` alone answered by the
+  captcha). `_open_table_for` solves it once and retries from a fresh context
+  seeded with the token (2026-12-08); before that, every setup attempt failed
+  with "the 'Baccarat A' launch tab was answered by the WAF, not the site".
+- **Runs on the VPS since 2026-12-08** (tmux "funcrash baccarat", log
+  `funcrash_gameplay_bot.log`); it used to run from the Mac and died with it.
 - `supports_http_login` stays False (the WAF blocks a bare `requests.Session`),
   so balances come from the header selector, same as winclash. `/api2/v2/login`
   and `/api/getBalance` both exist; `/api2/v2/getBalance` does not.
@@ -1742,7 +1750,9 @@ Production layout: `.env.cricmatch` (signup), `.env.spin24star` (signup),
 (stockmarket), `.env.winclash.stockmarket` (stockmarket),
 `.env.winclash.gameplay` (gameplay), `.env.password` (password),
 `.env.funcrash.signup` (signup), `.env.spin24star.stockmarket` (stockmarket,
-@spin24stockmarketbot, tmux window "spin24star stockmkt", live 2026-11-22).
+@spin24stockmarketbot, tmux window "spin24star stockmkt", live 2026-11-22),
+`.env.funcrash.gameplay` (gameplay, "Fun crash baccarat", tmux window
+"funcrash baccarat", moved off the Mac 2026-12-08).
 
 **`--env` is parsed from `sys.argv` at module level and loaded with
 `load_dotenv(_env_file, override=True)`. The `override=True` is load-bearing:**

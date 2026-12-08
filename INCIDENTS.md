@@ -26,6 +26,47 @@ Template:
 
 ---
 
+## 2026-12-08 — funcrash baccarat bot: no reply to `/pair` or `/start`; older runs "the two sides landed unequally (₹100 vs ₹500)"
+- **Seen as:** the "Fun crash baccarat" bot answered nothing. Its last runs
+  (#5 at ₹300, #6 at ₹500, pair Alok/Veronika, 2026-11-02) each said
+  `Attempt 1: the two sides landed unequally (₹100 vs ₹500) (account
+  Veronika… exposed for ₹400 this hand, not counted as hedged)`.
+- **Cause — four things:**
+  1. **Not running anywhere.** This bot was the only hedge bot on the MAC
+     (started ~2026-10-21 from a terminal), and that process was gone.
+  2. **The ₹100-vs-₹500 runs were OLD CODE**, the playcric365 fault fixed in
+     `8024282` (2026-10-25): bet whatever chip each account's table had
+     pre-selected. The Mac process predated the fix and was never restarted.
+     Proof: run #5 asked ₹300 and the Player side landed ₹500, which the chip
+     planner cannot produce (₹300 = 3 × ₹100 on both sides, announced as
+     "built from ₹100×3" — no such line in the record).
+  3. **Its saved proxy login was stale:** `.95` with the Mac's credentials →
+     `401 unauthorized` (`ERR_TUNNEL_CONNECTION_FAILED` in the browser).
+  4. **funcrash walls the baccarat LAUNCH tab** (`the 'Baccarat A' launch tab
+     was answered by the WAF, not the site`), and `_open_table_for` had no
+     answer for it — Mines solved it since 2026-10-31, baccarat never did, so
+     every setup retry met the same wall with no token.
+- **Seen before?** (2) yes — playcric365 run #9, 2026-10-24. (4) yes on Mines,
+  2026-10-30/31 (CLAUDE.md §"funcrash's Mines").
+- **Fix:** `_open_table_for` now solves a walled game tab once, caches the
+  token and retries from a fresh context seeded with it (`main.py`, same steps
+  as `mines._open_once`; a second wall stops with "this exit IP is flagged").
+  Verified read-only on the VPS: walled → solved → table `nx7ecktjzywdqwwt`
+  live in 46s, chips 100/500/2500/…, 2 betting windows in 120s, PASS. The bot
+  moved to the **VPS**, tmux window "funcrash baccarat", auto-restart loop,
+  log `funcrash_gameplay_bot.log`, proxy `51.146.1.77`; its env, pairs and
+  run history were copied over from the Mac. Messages sent while it was down
+  were NOT picked up — resend `/pair`.
+- **Also found:** `51.194.232.184 / .186 / .87 / .114` all answer
+  **`Connection refused`** on their proxy ports (2026-12-08). Bots configured
+  on them (winclash gameplay `.114`, cricmatch baccarat `.87`, spin24star
+  stockmarket `.184`, any pool fallback) cannot connect. Not fixed here.
+- **If it comes back:** `ps` on the VPS for `.env.funcrash.gameplay`; then
+  `verify_baccarat.py <user> <pass> --url https://funcrash.com/ --proxy <p>`
+  — it prints which step fails. A "login did not complete" right after
+  another login of the same account on the same IP is funcrash's login
+  throttle, not a wrong password: use another account or IP.
+
 ## 2026-12-07 — proxies.txt (DataImpulse residential): every connection `407 USER_BLOCKED`
 - **Seen as:** `curl -x <proxies.txt line> https://api.ipify.org` → `HTTP/1.1
   407 USER_BLOCKED`, `CONNECT tunnel failed`. Same on sticky ports 10000 and
