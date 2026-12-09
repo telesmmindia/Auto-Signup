@@ -550,9 +550,26 @@ wager). Confirmed live against a real account:
   exactly like cricmatch's rate block — it wasn't. The field is `username`;
   sending `userName` is refused at the edge before the app sees it. **Don't read
   a 403 here as a rate block without checking field names first.**
-- `supports_casino=False`, and **the tournament cannot simply be pointed at this
-  site** — see the next section. `supports_login=True` carries the verified
-  login on its own (the two flags were split 2026-08-19 precisely for this).
+- **Stock Market bot added 2026-12-10** (`.env.starexch.stockmarket`), and it
+  needed **no code at all** — `BOT_MODE=stockmarket` on the route already
+  proven here. The game is not in starexch's own catalogue, so the engine
+  takes cricmatch's longer route: open Baccarat A through
+  `/live-casino/?p=evolution` + the `goToCasinoLive` tile, click its LOBBY
+  button, search "Stock" in Evolution's own in-game lobby. That LOBBY button
+  is among the 11 data-roles confirmed present here; **the hop itself has
+  never been run on starexch, and no Stock Market bet has been placed here**,
+  so `verify_stockmarket.py --url https://starexch555.com` (read-only) and
+  then one `/run <pair> 10 1` come before any volume. No CapSolver key — this
+  site has no WAF. Its `SETTINGS_FILE` is deliberately **not** the shared
+  `bot_settings.starexch.json` the balance/password/tournament instances read:
+  a Telegram bot rewrites its settings file whole on `/setproxy`.
+- `supports_casino=True` **but the tournament cannot simply be pointed at this
+  site** — see the next section for the two route flags that make it work.
+  (This line read `supports_casino=False` until 2026-12-10; the flag was
+  turned on later the same day it was written, once the Evolution tables were
+  driven live — `sites/starexch.py` is the authority.) `supports_login=True`
+  carries the verified login on its own (the two flags were split 2026-08-19
+  precisely for this).
 - **Signup checked 2026-11-20** (for the client link `starexch365.com?btag=230853`
   — **starexch365 is only a 301 to starexch555**, every path). The
   `/append/loginpp` form and register handler are cricmatch's byte for byte
@@ -1764,7 +1781,9 @@ Production layout: `.env.cricmatch` (signup), `.env.spin24star` (signup),
 `.env.funcrash.signup` (signup), `.env.spin24star.stockmarket` (stockmarket,
 @spin24stockmarketbot, tmux window "spin24star stockmkt", live 2026-11-22),
 `.env.funcrash.gameplay` (gameplay, "Fun crash baccarat", tmux window
-"funcrash baccarat", moved off the Mac 2026-12-08).
+"funcrash baccarat", moved off the Mac 2026-12-08),
+`.env.starexch.stockmarket` (stockmarket, added 2026-12-10 — config only, no
+code change; see starexch's own section for what is and is not verified).
 
 **`--env` is parsed from `sys.argv` at module level and loaded with
 `load_dotenv(_env_file, override=True)`. The `override=True` is load-bearing:**
