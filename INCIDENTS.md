@@ -26,6 +26,43 @@ Template:
 
 ---
 
+## 2026-12-09 — every game bot now rotates its exit IP per /run; /export can filter by day and by link
+- **Seen as:** operator: "Rotating on all game bot baccarat and stock market"
+  and "Filter Export is exporting all details, it should export day wise or
+  link wise".
+- **Cause:** not a fault — two gaps. (1) `HEDGE_PROXY_FILE` (one exit IP per
+  `/run`, least-busy first, re-read every run) existed since 2026-11-30 but was
+  set on **spin24star Stock Market only**; the other eight game bots still put
+  every concurrent run through the single `/setproxy` address, which is what
+  gets an address cut off for new logins. (2) `/export` took only a status, a
+  row limit and an exact site URL — no way to pull one day's or one link's
+  signups.
+- **Seen before?** the single-IP half: yes — 2026-11-29 / 11-30 (spin24star).
+- **Money:** nothing bet or spent; config + a read-only export filter.
+- **Fix:**
+  - `proxies.hedge.<instance>.txt` generated for all 8 remaining game bots
+    (10–12 addresses each, same IPs in a **different order per bot** — each
+    process only sees its own `_active_runs`, so order is the only cross-bot
+    spreading there is). Geonix 103.x first everywhere (Evolution freezes live
+    tables on the Lumina 51.x range); `103.171.77.154`/`.222` left out of the
+    CapSolver sites (funcrash, winclash ×2) because CapSolver cannot connect
+    through them; `103.204.22.197` left off cricmatch (datacenter).
+    `HEDGE_PROXY_FILE` + `HEDGE_RUNS_PER_PROXY=1` set in each env; all 8 bots
+    restarted. All 12 addresses probed alive first (exit IP echoed back).
+    Backups: `~/backups/hedge-rotate-20261209/`.
+  - `/export` and `/list` now take the same filter words in any order:
+    `today`/`yesterday`/`7d`/`2026-12-09`/`a..b`, `btag=<code>`, `site=<key>`,
+    a status, a row limit, a URL; `/export help` prints them. CLI gained
+    `--day/--since/--until/--btag/--site`. Days are LOCAL days (created_at is
+    local). Checked against the real `accounts.db`: today 29, yesterday 21,
+    7d 332 (271 successful). Signup bots restarted; VPS files patched in place
+    (they are diverged — never overwrite), backup
+    `~/backups/export-filters-20261209/`.
+- **If it comes back:** `grep HEDGE_PROXY_FILE .env.*` on the VPS — a game bot
+  without it is back to one address for every run. A rotating **gateway** is
+  still never the answer for a live table; this is a pool of FIXED addresses,
+  one held for the whole run.
+
 ## 2026-12-09 — VPS "⚠️ High 🔥 CPU" alerts (92%, load 42): the SITE's tab left open behind every live table
 - **Seen as:** `System CPU: Usage: 91.3% (average of last 5 min)`, top two
   `chrome-headless-shell --type=gpu-process … in Auto-Signup/` at 790–925%

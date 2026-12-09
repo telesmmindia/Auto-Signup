@@ -2041,10 +2041,34 @@ a `NamedTemporaryFile`, sends via `reply_document()`, deletes in a `finally` —
 follow that pattern rather than writing into the repo directory.
 
 **`/export` defaults to `status="success"`** (say `/export all` for everything);
-the CLI's `--export-csv` has no default filter. Both deliberate. Args parse in any
-order: digits → limit, `http(s)://` → URL, `all` → clear filter, anything else →
-status. The `url` filter is an exact match, so it never matches the `NULL`
-default-`SITE_URL` rows. `/export` stays master-only in all forms.
+the CLI's `--export-csv` has no default filter. Both deliberate. `/export` stays
+master-only in all forms.
+
+**Filters are recognised by SHAPE, not position** (`_parse_account_filters`,
+shared by `/export` and `/list` so the two cannot drift), so `/export today
+failed 50` reads the way it is spoken. The vocabulary (2026-12-09):
+
+| word | means |
+|---|---|
+| `all` / `failed` / `phone_taken` … | status (`all` = every status) |
+| `today`, `yesterday`, `7d`, `2026-12-09`, `09-12-2026`, `a..b` | day or span, **inclusive both ends** |
+| `btag=211079` (also `btag:`, `link=`, or `btag 211079`) | one affiliate link — the `referral_code` column |
+| `site=cricmatch` | one site's rows (`accounts.db` is shared by every bot) |
+| `50` | row limit |
+| `https://…` | the exact `url` column |
+
+`/export help` prints that table in chat. The CLI half is
+`--day/--since/--until/--btag/--site` on `--list`/`--export-csv`, with
+`db.parse_day_filter()` owning the day words for both so "today" cannot mean
+two things.
+
+⚠️ **A day here is a LOCAL day**, because `created_at` is written
+`datetime('now','localtime')` — the operator's day is what "export today" means.
+⚠️ **`btag=` is the "which link" filter, not the URL one.** The `url` column is
+an exact string match and is `NULL` for every signup that used the bot's default
+`SITE_URL`, so it silently matches nothing far more often than it looks like it
+should; the referral code identifies the link regardless of how the URL was
+spelled.
 
 ### Browser lifecycle
 
@@ -2249,6 +2273,41 @@ one login from two contexts corrupts both hedges. `/pairs` tags running pairs;
 `/delpair` refuses mid-run. Progress reaches chat via
 `asyncio.run_coroutine_threadsafe(bot.send_message(...), loop)` — the only
 thread→async bridge in the bot.
+
+### One exit IP per `/run` (`HEDGE_PROXY_FILE`)
+
+A `/run` logs in TWICE (one account per side) through ONE address, and these
+sites block **logins per exit IP**, not per account: four spin24star pairs
+started together put 8 logins through one address and the site cut it off,
+while the pairs already seated kept hedging happily — that split is the tell
+(INCIDENTS 2026-11-29/11-30).
+
+So each run gets its own address. `HEDGE_PROXY_FILE` is one proxy per line in
+`proxies.residential.txt`'s format, **re-read on every `/run`** (edit the file,
+no restart), and `_pick_hedge_proxy()` takes the least-busy line, ties in file
+order — so order it least-loaded first. `HEDGE_RUNS_PER_PROXY` (1) is the real
+rule: with N lines at most N runs start and the next `/run` is **refused with a
+reason** rather than queued. Unset, every run uses `/setproxy`'s one address,
+exactly as before.
+
+**Live on all nine game bots since 2026-12-09** (it had been spin24star Stock
+Market only), one `proxies.hedge.<instance>.txt` each, 10–12 addresses:
+
+- **The same addresses in a different order per bot.** Each process sees only
+  its own `_active_runs`, so two bots cannot count each other's runs — file
+  order is the only cross-bot spreading there is.
+- **Geonix 103.x before Lumina 51.x everywhere**, because Evolution freezes
+  live tables on the Lumina range (INCIDENTS 2026-12-03…12-08).
+- **`103.171.77.154` / `.222` are left out of the CapSolver sites** (funcrash,
+  winclash ×2): CapSolver's `createTask` gets `ERROR_PROXY_CONNECT_REFUSED`
+  through them, so a WAF-walled game tab kills the run at setup
+  (INCIDENTS 2026-12-09). They lead the pools of the sites that never call
+  CapSolver instead, which keeps the two groups off each other's first pick.
+- **`103.204.22.197` is datacenter** — off cricmatch entirely, last elsewhere.
+
+⚠️ **This is a pool of FIXED addresses, one held for a whole run — not a
+rotating gateway.** A live table is one continuous feed from one IP; a gateway
+that changes IP per connection drops it. "Rotating" here means run-to-run.
 
 ### Stock Market Live (`BOT_MODE=stockmarket`)
 

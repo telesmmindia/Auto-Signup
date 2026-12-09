@@ -2,6 +2,8 @@
 later for repeat testing (e.g. logging back in with an already-verified test
 account) instead of only living in terminal scrollback."""
 import csv
+import datetime
+import re
 import sqlite3
 from pathlib import Path
 
@@ -82,11 +84,80 @@ COLUMNS = ("id", "created_at", "username", "email", "password", "phone",
            "created_by_id", "created_by_name", "site")
 
 
-def list_accounts(conn, limit=20, status=None, url=None):
+# Day filters, shared by the CLI (--since/--until) and the bot (/export,
+# /list) so the two cannot drift on what "today" or "7d" means. Everything
+# here works in LOCAL days, because created_at is written in local time
+# (see SCHEMA) and because the operator's day is what they are asking for.
+#
+# Accepted spellings, in the order they are tried:
+#   today | yesterday
+#   <N>d                 the last N days, today included (7d = today + 6 back)
+#   YYYY-MM-DD           that one day
+#   DD-MM-YYYY           the same, written the way it is written here
+#   <from>..<to>         a range, either end in either of those two formats
+# Returns (since, until) as 'YYYY-MM-DD' strings, or None if the word is not
+# a day filter at all -- callers use None to mean "this was some other
+# argument", never "no rows".
+def parse_day_filter(word):
+    """Turn one argument into an inclusive (since, until) day range, or None."""
+    w = (word or "").strip().lower()
+    if not w:
+        return None
+    today = datetime.date.today()
+    if w == "today":
+        return (today.isoformat(), today.isoformat())
+    if w == "yesterday":
+        d = today - datetime.timedelta(days=1)
+        return (d.isoformat(), d.isoformat())
+    m = re.fullmatch(r"(\d{1,4})d(?:ays?)?", w)
+    if m:
+        n = max(1, int(m.group(1)))
+        return ((today - datetime.timedelta(days=n - 1)).isoformat(),
+                today.isoformat())
+    if ".." in w:
+        a, _, b = w.partition("..")
+        d1, d2 = _one_day(a), _one_day(b)
+        if d1 and d2:
+            return (min(d1, d2), max(d1, d2))
+        return None
+    d = _one_day(w)
+    return (d, d) if d else None
+
+
+def _one_day(word):
+    """'YYYY-MM-DD' or 'DD-MM-YYYY' (also with / or .) -> 'YYYY-MM-DD'."""
+    w = (word or "").strip().replace("/", "-").replace(".", "-")
+    for fmt in ("%Y-%m-%d", "%d-%m-%Y"):
+        try:
+            return datetime.datetime.strptime(w, fmt).date().isoformat()
+        except ValueError:
+            continue
+    return None
+
+
+def list_accounts(conn, limit=20, status=None, url=None,
+                  since=None, until=None, referral_code=None, site=None):
     """`limit=None` returns every stored account (used for CSV export).
-    `url` filters to signups made against that exact site URL (the `url`
-    column, NULL for signups that used the default SITE_URL rather than an
-    explicit override)."""
+
+    Filters, all optional and all ANDed together:
+      status         exact status word ('success', 'failed', ...).
+      url            the exact site URL a signup ran against (the `url`
+                     column, NULL for signups that used the default SITE_URL
+                     rather than an explicit override) -- so this matches only
+                     rows written with an explicit --url//seturl.
+      since/until    'YYYY-MM-DD' day bounds, INCLUSIVE both ends, compared
+                     against date(created_at). created_at is stored in LOCAL
+                     time (see SCHEMA), so a day here is the operator's day,
+                     not UTC's -- which is what "export today's signups" means
+                     to the person asking.
+      referral_code  the btag the signup was credited to. This is the
+                     "which link" filter: the affiliate code is what identifies
+                     a link, while `url` also carries the host and path, so two
+                     spellings of the same link (http//https, trailing slash,
+                     extra query params) share a referral_code but not a url.
+      site           the profile key ('cricmatch', 'khelofun', ...).
+                     accounts.db is shared by every bot, so this is what
+                     limits an export to one site's rows."""
     cols = ", ".join(COLUMNS)
     query = f"SELECT {cols} FROM accounts"
     conditions = []
@@ -97,6 +168,18 @@ def list_accounts(conn, limit=20, status=None, url=None):
     if url:
         conditions.append("url = ?")
         params.append(url)
+    if since:
+        conditions.append("date(created_at) >= date(?)")
+        params.append(since)
+    if until:
+        conditions.append("date(created_at) <= date(?)")
+        params.append(until)
+    if referral_code:
+        conditions.append("referral_code = ?")
+        params.append(referral_code)
+    if site:
+        conditions.append("site = ?")
+        params.append(site)
     if conditions:
         query += " WHERE " + " AND ".join(conditions)
     query += " ORDER BY id DESC"
@@ -112,13 +195,16 @@ def get_account(conn, row_id):
     return cur.fetchone()
 
 
-def export_csv(conn, path, limit=None, status=None, url=None, row_id=None):
+def export_csv(conn, path, limit=None, status=None, url=None, row_id=None,
+               since=None, until=None, referral_code=None, site=None):
     """Write stored accounts to a CSV file at `path`. Returns the row count.
     If `row_id` is given, exports just that one account (ignores the other
     filters) -- used to hand back a single signup's details as a file rather
-    than text."""
+    than text. Every other filter is list_accounts()'s, unchanged."""
     rows = ([get_account(conn, row_id)] if row_id is not None
-            else list_accounts(conn, limit=limit, status=status, url=url))
+            else list_accounts(conn, limit=limit, status=status, url=url,
+                               since=since, until=until,
+                               referral_code=referral_code, site=site))
     rows = [r for r in rows if r is not None]
     with open(path, "w", newline="") as f:
         writer = csv.writer(f)
@@ -127,8 +213,10 @@ def export_csv(conn, path, limit=None, status=None, url=None, row_id=None):
     return len(rows)
 
 
-def print_accounts(conn, limit=20, status=None, url=None):
-    rows = list_accounts(conn, limit=limit, status=status, url=url)
+def print_accounts(conn, limit=20, status=None, url=None,
+                   since=None, until=None, referral_code=None, site=None):
+    rows = list_accounts(conn, limit=limit, status=status, url=url, since=since,
+                         until=until, referral_code=referral_code, site=site)
     if not rows:
         print("No accounts stored yet.")
         return

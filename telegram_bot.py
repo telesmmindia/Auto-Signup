@@ -32,15 +32,21 @@ Flow (continuous -- keeps going until /done or /cancel):
 Master-only commands:
     /stats            -> counts of signups by status and by btag
     /stats <btag>     -> status breakdown for just that btag
-    /list [N]         -> most recent N stored accounts (default 10)
+    /list [N] [filters] -> most recent N stored accounts (default 10);
+                         takes the same filter words as /export
     /photo <id>       -> resend a stored account's screenshot with its
                          details as the caption (id from /list)
-    /export [N] [status] [url] -> export as CSV; defaults to SUCCESSFUL
-                         signups only. /export all for every status,
-                         /export failed for a specific one, /export 50 for
-                         a row limit, /export https://example.com to filter
-                         to signups made against that site URL -- all
-                         combinable, in any order (master only)
+    /export [filters] -> export as CSV; defaults to SUCCESSFUL signups
+                         only. Filters combine in any order:
+                           all | failed | phone_taken   -> status
+                           today | yesterday | 7d |
+                           2026-12-09 | 2026-12-01..2026-12-09  -> day(s)
+                           btag=211079                  -> one link
+                           site=cricmatch               -> one site
+                           50                           -> row limit
+                           https://example.com          -> exact site URL
+                         e.g. /export btag=211079 today, /export all 7d.
+                         /export help prints this list (master only)
     /setpassword <pw> -> fixed password for every future signup;
                          /setpassword --random reverts to a random one
     /password         -> show the current password mode
@@ -783,7 +789,7 @@ if SIGNUP_ENABLED:
     MASTER_COMMANDS += [
         BotCommand("list", "Recent stored accounts"),
         BotCommand("photo", "Resend a stored account's screenshot"),
-        BotCommand("export", "Export accounts as a CSV file"),
+        BotCommand("export", "CSV export — by day, link or status"),
         BotCommand("stats", "Counts of signups by status and btag"),
         BotCommand("setpassword", "Set a fixed password for all signups, or --random"),
         BotCommand("password", "Show the current password mode"),
@@ -913,16 +919,21 @@ async def send_result_photo(update, shot_path, caption):
         await update.message.reply_text(caption)
 
 
-async def send_csv(update, filename, row_id=None, limit=None, status=None, url=None, caption=None):
+async def send_csv(update, filename, row_id=None, limit=None, status=None, url=None,
+                   caption=None, since=None, until=None, referral_code=None, site=None):
     """Export account row(s) to a CSV file and send it as a document, then
     clean up the temp file. Signup details are delivered this way (a real
     file) rather than as a text message."""
     with tempfile.NamedTemporaryFile(suffix=".csv", delete=False) as tmp:
         tmp_path = tmp.name
     try:
-        count = db.export_csv(conn, tmp_path, row_id=row_id, limit=limit, status=status, url=url)
+        count = db.export_csv(conn, tmp_path, row_id=row_id, limit=limit, status=status,
+                              url=url, since=since, until=until,
+                              referral_code=referral_code, site=site)
         if count == 0:
-            await update.message.reply_text("No accounts to export.")
+            await update.message.reply_text(
+                "No accounts match that filter."
+                + (f" ({caption})" if caption else ""))
             return
         with open(tmp_path, "rb") as f:
             await update.message.reply_document(document=f, filename=filename, caption=caption)
@@ -3384,15 +3395,20 @@ async def userstats_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 @require_role(is_master)
 async def list_accounts(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    limit = 10
-    if context.args:
-        try:
-            limit = max(1, min(int(context.args[0]), 50))
-        except ValueError:
-            pass
-    rows = db.list_accounts(conn, limit=limit)
+    """/list [N] [filters] -- the same filter words /export takes (day, btag,
+    status, site), so whatever is being exported can be eyeballed first. With
+    no arguments it is the old "last 10 rows, any status"."""
+    filters, label, err = _parse_account_filters(context.args, default_status=None)
+    if err:
+        await update.message.reply_text(err)
+        return
+    limit = filters.pop("limit", None) or 10
+    limit = max(1, min(limit, 50))
+    rows = db.list_accounts(conn, limit=limit, **filters)
     if not rows:
-        await update.message.reply_text("No accounts stored yet.")
+        await update.message.reply_text(
+            "No accounts stored yet." if not context.args
+            else f"No accounts match that filter ({label}).")
         return
 
     lines = []
@@ -3447,26 +3463,116 @@ async def photo_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await send_result_photo(update, r["screenshot"], build_caption(r))
 
 
+# /export and /list take the same filter words, parsed here once so the two
+# cannot drift. Everything is optional and order does not matter -- each
+# argument is recognised by its SHAPE, which is what lets "/export today
+# failed 50" read the way it is spoken:
+#
+#   all                  every status (the default is successful signups only)
+#   <status word>        success | failed | phone_taken | ...
+#   <number>             a row limit
+#   today | yesterday | <N>d | YYYY-MM-DD | <from>..<to>   -- see
+#                        db.parse_day_filter; LOCAL days, both ends included
+#   btag=<code>          one affiliate link's signups (the `referral_code`
+#                        column). Written btag=, btag: or "btag <code>";
+#                        "link" is accepted as a synonym because that is what
+#                        the code is called in conversation.
+#   site=<key>           one site's rows (accounts.db is shared by every bot)
+#   http(s)://...        the exact site URL a signup ran against. Kept for
+#                        compatibility, but btag= is usually what is meant by
+#                        "link": the url column is an EXACT match and is NULL
+#                        for every signup that used the bot's default URL, so
+#                        it silently matches nothing far more often.
+def _parse_account_filters(args, default_status="success"):
+    """-> (filters dict for db.list_accounts/export_csv, human label, error).
+
+    `error` is a message to show instead of running; the other two are
+    meaningless then."""
+    f = {"limit": None, "status": default_status, "url": None,
+         "since": None, "until": None, "referral_code": None, "site": None}
+    labels = []
+    want_code = None          # set when a bare "btag"/"link" word is seen
+    for raw in args:
+        arg = raw.strip()
+        if not arg:
+            continue
+        low = arg.lower()
+        if want_code:
+            f["referral_code"] = arg
+            labels.append(f"link {arg}")
+            want_code = None
+            continue
+        if arg.isdigit():
+            f["limit"] = max(1, min(int(arg), 5000))
+            labels.append(f"max {f['limit']} rows")
+            continue
+        if low.startswith(("http://", "https://")):
+            f["url"] = arg
+            labels.append(f"url {arg}")
+            continue
+        key, sep, val = arg.partition("=") if "=" in arg else arg.partition(":")
+        key = key.lower()
+        if sep and key in ("btag", "link", "ref", "referral"):
+            if not val:
+                return None, "", f"{arg} needs a code, e.g. btag=211079."
+            f["referral_code"] = val
+            labels.append(f"link {val}")
+            continue
+        if sep and key == "site":
+            if not val:
+                return None, "", f"{arg} needs a site key, e.g. site=cricmatch."
+            f["site"] = val
+            labels.append(f"site {val}")
+            continue
+        if low in ("btag", "link", "ref", "referral"):
+            want_code = low
+            continue
+        if low == "all":
+            f["status"] = None
+            continue
+        span = db.parse_day_filter(arg)
+        if span:
+            f["since"], f["until"] = span
+            labels.append(f["since"] if f["since"] == f["until"]
+                          else f"{f['since']} to {f['until']}")
+            continue
+        f["status"] = arg
+    if want_code:
+        return None, "", "btag/link needs a code after it, e.g. btag=211079."
+    labels.insert(0, f["status"] if f["status"] else "every status")
+    return f, ", ".join(labels), None
+
+
 @require_role(is_master)
 async def export_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """/export defaults to successful signups only. /export all exports
-    every status. N (a row limit), a status word, and a site URL can all be
-    given, in any order, e.g. /export 50, /export all 50, /export failed,
-    /export https://example.com, /export https://example.com failed 20."""
-    limit = None
-    status = "success"
-    url = None
-    for arg in context.args:
-        if arg.isdigit():
-            limit = max(1, min(int(arg), 5000))
-        elif arg.startswith("http://") or arg.startswith("https://"):
-            url = arg
-        elif arg.lower() == "all":
-            status = None
-        else:
-            status = arg
-    filename = f"accounts_{status}.csv" if status else "accounts.csv"
-    await send_csv(update, filename, limit=limit, status=status, url=url)
+    """/export -- CSV of stored signups. Successful ones only unless told
+    otherwise; filter by day, by affiliate link, by status, by site, by row
+    count, in any order. See _parse_account_filters for the full vocabulary."""
+    if context.args and context.args[0].lower() in ("help", "?"):
+        await update.message.reply_text(
+            "/export — CSV of stored signups (successful only by default).\n"
+            "Mix these in any order:\n"
+            "  all — every status · failed / phone_taken — one status\n"
+            "  today · yesterday · 7d · 2026-12-09 · 2026-12-01..2026-12-09\n"
+            "  btag=211079 — one affiliate link\n"
+            "  site=cricmatch — one site · 200 — row limit\n"
+            "Examples:\n"
+            "  /export today\n"
+            "  /export all 7d\n"
+            "  /export btag=211079 today\n"
+            "  /export failed yesterday 100")
+        return
+    filters, label, err = _parse_account_filters(context.args)
+    if err:
+        await update.message.reply_text(err + "\nSend /export help for the list.")
+        return
+    bits = [b for b in (filters["status"] or "all",
+                        filters["since"] if filters["since"] == filters["until"]
+                        else (f"{filters['since']}_{filters['until']}"
+                              if filters["since"] else None),
+                        filters["referral_code"], filters["site"]) if b]
+    filename = "accounts_" + "_".join(str(b).replace("/", "-") for b in bits) + ".csv"
+    await send_csv(update, filename, caption=f"Filter: {label}", **filters)
 
 
 def _resolve_lane(chat_id, text):
@@ -3715,7 +3821,8 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 "/list [N] — recent stored accounts\n"
                 "/stats [btag] — counts by status (and btag)\n"
                 "/photo <id> — resend an account's screenshot\n"
-                "/export [N] [status] [url] — CSV (successful by default; 'all' for every status)"
+                "/export [day] [btag=…] [status] [N] — CSV (successful by default; "
+                "'all' for every status; try /export today or /export help)"
             )
         if HEDGE_ENABLED:
             hedge = [
