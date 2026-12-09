@@ -6234,29 +6234,10 @@ def main():
                                      "e.g. success, failed, phone_taken")
     ap.add_argument("--filter-url", help="filter --list/--export-csv to signups made "
                                          "against this exact site URL")
-    # Day and link filters, the CLI half of the bot's /export words. --day is
-    # the shorthand (today, yesterday, 7d, 2026-12-09, a..b); --since/--until
-    # set either end on their own. --btag is the "which link" filter and is
-    # usually what is wanted over --filter-url: the url column is an exact
-    # match and is NULL for every signup that used the default SITE_URL.
-    ap.add_argument("--day", metavar="WHEN",
-                    help="filter --list/--export-csv to one day or span: today, "
-                         "yesterday, 7d, 2026-12-09, 2026-12-01..2026-12-09")
-    ap.add_argument("--since", metavar="YYYY-MM-DD",
-                    help="filter to signups made on or after this day (local)")
-    ap.add_argument("--until", metavar="YYYY-MM-DD",
-                    help="filter to signups made on or before this day (local)")
-    ap.add_argument("--btag", metavar="CODE",
-                    help="filter to signups credited to this affiliate code "
-                         "(the referral_code column)")
-    ap.add_argument("--site", metavar="KEY",
-                    help="filter to one site profile's rows, e.g. cricmatch "
-                         "(accounts.db is shared by every bot)")
     ap.add_argument("--export-csv", nargs="?", const="accounts_export.csv", default=None,
                     metavar="PATH", help="export stored accounts to a CSV file and exit "
                                          "(default path: accounts_export.csv; ALL accounts "
-                                         "unless --status/--filter-url/--day/--btag "
-                                         "filters it)")
+                                         "unless --status/--filter-url filters it)")
     args = ap.parse_args()
 
     if args.fast and args.no_submit:
@@ -6266,23 +6247,12 @@ def main():
 
     conn = db.get_connection()
 
-    since, until = args.since, args.until
-    if args.day:
-        span = db.parse_day_filter(args.day)
-        if not span:
-            print(f"--day {args.day!r} is not a day I understand. Try today, "
-                  "yesterday, 7d, 2026-12-09 or 2026-12-01..2026-12-09.")
-            sys.exit(1)
-        since, until = span
-    row_filters = dict(status=args.status, url=args.filter_url, since=since,
-                       until=until, referral_code=args.btag, site=args.site)
-
     if args.list:
-        db.print_accounts(conn, limit=args.limit, **row_filters)
+        db.print_accounts(conn, limit=args.limit, status=args.status, url=args.filter_url)
         return
 
     if args.export_csv:
-        count = db.export_csv(conn, args.export_csv, **row_filters)
+        count = db.export_csv(conn, args.export_csv, status=args.status, url=args.filter_url)
         print(f"Exported {count} account(s) to {args.export_csv}")
         return
 
