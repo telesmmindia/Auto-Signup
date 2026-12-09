@@ -1916,6 +1916,41 @@ earlier per-chat design.
   spin24star 3, playcric 4), and how long an address stays cut off was never
   measured at all. Tune it against real refusals with `/proxycap`, and read
   `/proxypool` for the per-IP tally.
+- `/staticmix <n> | off` (signup modes, 2026-12-09) — sends **1-in-`n` new
+  signups** out on a STATIC `/proxypool` IP instead of the rotating main
+  proxy; the rest stay on the main. Stored as `static_mix`; 0/unset = off
+  (every signup on the main, the pre-2026-12-09 behaviour). The point is to
+  **offload the metered DataImpulse mobile gateway** (it has run dry —
+  `407 TRAFFIC_EXHAUSTED`) onto free fixed IPs for a slice of the volume,
+  **without** giving up the rotating proxy that dodges the per-IP signup
+  limit for the bulk.
+  - Only meaningful when the main proxy is a rotating gateway AND `/proxypool`
+    holds fixed IPs. The rotating `main` stays the workhorse and is **never
+    capped** (`_pick_signup_proxy()` returns it before the `/proxycap` path —
+    a rotating gateway is a fresh IP per connection, so counting it as one
+    address is wrong). The pool IPs are fixed, so they take only the 1-in-`n`
+    turns, spread least-used-first (`_pick_from_pool()` reads usage even with
+    no cap set), and are **rate-limited and rested exactly like any fixed IP**.
+  - A static turn that finds no free pool IP (all resting or capped) **slips
+    to the rotating main** rather than blocking — the mix is a target, not a
+    hard load, so if the fixed IPs can't keep up they simply degrade back to
+    rotating. The turn counter advances only on a real signup start
+    (`new_signup=True`), not on availability checks (the wait loop, a block
+    re-pick, a status read), so the ratio doesn't drift.
+  - **Live since 2026-12-09** on the three rotating signup bots at the
+    operator's direction: `playcric365`, `funcrash`, `spin24star` each set to
+    `static_mix=4` (~25% static), `proxy_pool` = three **Indian residential
+    Geonix** IPs `103.171.77.154 / 103.163.54.207 / 103.163.55.6` (all
+    `proxy:false hosting:false`; `.222`/`.111` are deliberately left out —
+    they are the funcrash/winclash **baccarat** IPs, and `.197` is datacenter),
+    `/proxycap 6` (bounds each fixed IP; the gateway is exempt). Backups of
+    the settings in `~/backups/staticmix-20261209/` on the VPS; the three bots
+    were restarted to load it. cricmatch/khelofun are unchanged (already on
+    fixed IPs + pool + cap; they don't set `static_mix`).
+  - ⚠️ The code lives in `telegram_bot.py` and ships off-by-default, so every
+    other bot is byte-for-byte unaffected until it sets `static_mix`. The VPS
+    copy was patched in place (its own diverged file, not overwritten — backup
+    `telegram_bot.py.bak-staticmix`); the Mac repo commit is `a639c00`.
 - **Fast mode now rests a refused proxy too (2026-11-14).** The per-IP
   refusal used to be recognised only on the browser path, so a `--fast`
   signup that hit it was an ordinary failure and the IP went straight back
