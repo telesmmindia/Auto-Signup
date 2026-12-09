@@ -141,6 +141,13 @@ Template:
   browser job at a time, only the owning thread closes its browser (others
   set `cancel_event`), and the pkill replaced by a kill scoped to processes
   whose cwd is `~/insta-auto`. Restarted: 1% CPU.
+- **Follow-up 2026-12-09 (insta-auto):** every restart had leaked its Xvfb
+  (a kill skips atexit) — 21 of them filled :99-:119 (~630 MB, 0% CPU), so
+  its own Xvfb died at start and every Instagram signup ran headless for
+  ~24 days. Stopped all 21; Xvfb now picks its own display (`-displayfd`) and
+  dies with the bot (`PR_SET_PDEATHSIG`). Two test restarts left exactly one
+  Xvfb; real Chrome now launches headful (backup
+  `bot.py.bak-20261209-203953-xvfbfix`).
 - **If it comes back:** sample CPU live over a few seconds — `ps %CPU` is a
   lifetime average and hides spikes — and charge each `chrome-headless-shell`
   to its parent process: Chromium lives under `~/.cache/ms-playwright`, so it
