@@ -576,10 +576,53 @@ def _proxy_usage_last_hour():
     return out
 
 
-def _pick_signup_proxy():
+_static_mix_counter = 0
+
+
+def _static_mix():
+    """1-in-N NEW signups go out on a STATIC /proxypool IP instead of the
+    rotating main proxy (/setproxy); the rest stay on the main. 0/unset = off,
+    i.e. the pre-2026-12-09 behaviour where every signup uses the main.
+
+    Only meaningful when the main proxy is a ROTATING gateway and the pool
+    holds FIXED IPs: it lets a few signups ride free fixed IPs so the metered
+    rotating proxy carries the bulk. The fixed IPs are still rate-limited and
+    rested like any other, so the mix only "slips a turn" when they are spent.
+    """
+    try:
+        return max(0, int(global_settings.get("static_mix", 0)))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _pick_from_pool(pool):
+    """The least-used, non-resting, under-cap proxy from `pool` (ties by pool
+    order), or None if every one is spent -- the same choice _pick_signup_proxy()
+    makes, restricted to a given list. The static side of a static mix.
+
+    Usage is read even when no cap is set: spreading the static turns ACROSS the
+    fixed IPs is the whole reason to have several, and a row is inserted before
+    each attempt, so the previous static pick is already counted here. (The main
+    picker only consults usage under a cap, where spreading is the cap's job.)"""
+    cap = _proxy_hourly_cap()
+    usage = _proxy_usage_last_hour()
+    free = [r for r in pool
+            if not _proxy_resting(r)
+            and (not cap or usage.get(_proxy_label(r), [0])[0] < cap)]
+    if not free:
+        return None
+    return min(free, key=lambda r: (usage.get(_proxy_label(r), [0])[0],
+                                    pool.index(r)))
+
+
+def _pick_signup_proxy(new_signup=False):
     """The proxy a NEW signup should use: of the candidates that are neither
     resting after a block nor at their hourly cap, the one that has made the
     FEWEST attempts in the last hour (ties broken by pool order).
+
+    Pass `new_signup=True` exactly once per signup actually starting: it
+    advances the static-mix turn counter. Availability checks (the wait loop,
+    a block re-pick, a status read) pass it False so they don't spin the ratio.
 
     Least-used rather than first-free is what actually spreads a burst. The
     limits these sites enforce are "a few attempts within about three minutes
@@ -592,6 +635,28 @@ def _pick_signup_proxy():
     byte-for-byte the old behaviour: the first non-resting candidate, or the
     one whose rest ends soonest.
     """
+    mix = _static_mix()
+    main = global_settings.get("proxy")
+    pool = [p for p in (global_settings.get("proxy_pool") or []) if p]
+    if mix and main and pool:
+        # Static-mix mode. The rotating `main` is the workhorse and is NEVER
+        # capped -- a rotating gateway hands out a fresh IP per connection, so
+        # counting it as one address (the /proxycap path below) would be wrong.
+        # The pool IPs are fixed, so they take only 1-in-`mix` signups and are
+        # rate-limited and rested exactly like any fixed IP.
+        if new_signup:
+            global _static_mix_counter
+            _static_mix_counter += 1
+            if _static_mix_counter % mix == 0:
+                static = _pick_from_pool(pool)
+                if static is not None:
+                    return static
+                # no fixed IP free this turn -> slip it, use the rotating main.
+        if not _proxy_resting(main):
+            return main
+        # main itself resting (a rare edge block on the gateway) -> any free
+        # fixed IP, else None so the caller waits, same as the capped path.
+        return _pick_from_pool(pool)
     cands = _signup_proxy_candidates()
     if not cands:
         return None
@@ -1480,7 +1545,7 @@ async def begin_signup(update, chat_id, sub_id):
     # applying to every admin's signups -- not a per-chat setting.
     # The global proxy, unless the site has blocked it and a /proxypool
     # backup is free -- see _pick_signup_proxy().
-    session.proxy = _pick_signup_proxy()
+    session.proxy = _pick_signup_proxy(new_signup=True)
     # None means every proxy is spent for this hour or resting after a block
     # (only reachable with a cap set). Starting anyway would spend a phone
     # number on an attempt the site is already known to refuse, so the lane
@@ -1488,7 +1553,7 @@ async def begin_signup(update, chat_id, sub_id):
     if session.proxy is None and _signup_proxy_candidates():
         if not await _wait_for_free_proxy(update, sub_id):
             return
-        session.proxy = _pick_signup_proxy()
+        session.proxy = _pick_signup_proxy(new_signup=True)
     session.site_url = global_settings.get("url")
     session.sub_id = sub_id
     session.created_by_id = update.effective_user.id if update.effective_user else None
@@ -2051,6 +2116,51 @@ async def proxycap_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     for raw in cands:
         used = usage.get(_proxy_label(raw), [0])[0]
         lines.append(f"• {_proxy_host(raw)} — {used}/{cap}")
+    await update.message.reply_text("\n".join(lines))
+
+
+@require_role(is_master)
+async def staticmix_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """/staticmix <n> sends 1-in-n NEW signups out on a STATIC /proxypool IP
+    instead of the rotating main proxy (the rest stay on the main); /staticmix
+    off turns it off; bare /staticmix shows it. Only does anything when the main
+    proxy is a rotating gateway AND /proxypool holds fixed IPs."""
+    args = context.args or []
+    if args:
+        word = args[0].lower()
+        if word in ("off", "0", "none", "clear"):
+            global_settings.pop("static_mix", None)
+            save_settings()
+            await update.message.reply_text(
+                "🔀 Static mix off — every signup uses the main proxy.")
+            return
+        try:
+            n = int(word)
+            if n < 1:
+                raise ValueError
+        except ValueError:
+            await update.message.reply_text(
+                "Usage: /staticmix <n> (1-in-n signups on a static pool IP), or /staticmix off")
+            return
+        global_settings["static_mix"] = n
+        save_settings()
+    mix = _static_mix()
+    if not mix:
+        await update.message.reply_text(
+            "🔀 Static mix off. /staticmix <n> sends every n-th signup out on a "
+            "fixed /proxypool IP (the rest on the rotating main proxy).")
+        return
+    main = global_settings.get("proxy")
+    pool = [p for p in (global_settings.get("proxy_pool") or []) if p]
+    pct = int(round(100 / mix))
+    lines = [f"🔀 Static mix: 1 in {mix} signups (~{pct}%) on a fixed pool IP, "
+             f"the rest on the main proxy."]
+    if not main:
+        lines.append("⚠️ No main proxy set (/setproxy) — mix inactive.")
+    if not pool:
+        lines.append("⚠️ No /proxypool IPs set — mix inactive, every signup on the main.")
+    else:
+        lines.append("Fixed pool: " + ", ".join(_proxy_host(p) for p in pool))
     await update.message.reply_text("\n".join(lines))
 
 
@@ -3788,6 +3898,7 @@ def main():
         app.add_handler(CommandHandler("btag", btag_cmd))
         app.add_handler(CommandHandler("proxypool", proxypool_cmd))
         app.add_handler(CommandHandler("proxycap", proxycap_cmd))
+        app.add_handler(CommandHandler("staticmix", staticmix_cmd))
         # Phone/OTP replies only exist for signup sessions -- a gameplay-only
         # instance has no sessions, so plain text is just ignored there.
         app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
