@@ -26,6 +26,30 @@ Template:
 
 ---
 
+## 2026-12-09 — VPS "⚠️ High 🔥 CPU" alerts (92%, load 42): one funcrash hedge run
+- **Seen as:** `System CPU: Usage: 91.3% (average of last 5 min)`, top two
+  `chrome-headless-shell --type=gpu-process … in Auto-Signup/` at 846–925%
+  EACH, then mysqld ~350%.
+- **Cause:** not a fault — the funcrash baccarat bot's `/run` (pair #10,
+  70 rounds at ₹100, every round hedged) holds 2 live Evolution tables, and
+  each costs **~10 cores**, ~90% of it in the GPU process: no GPU on the VPS,
+  so `--use-angle=swiftshader-webgl` draws the live video in software, and
+  `_ANTI_THROTTLE_ARGS` (load-bearing — see "blind" in CLAUDE.md) keep it
+  drawing at full rate. The 2026-08-22 seat-decay probe held 10 tables at
+  ~40% of the box (~1.3 cores each) on the SAME browser build (1223, since
+  2026-07-05), so per-seat cost is ~8× higher now — cause not established
+  (Evolution's player, or decayed seats flattering the August figure).
+- **Seen before?** yes — 2026-12-08 (a one-seat `verify_baccarat.py`, 6–14 cores).
+- **Fix:** none; the CPU drops when the run ends. At today's cost the box
+  renders only ~2–3 live tables, so two hedge runs at once (any bots) will
+  saturate it — far below spin24star stockmarket's `MAX_CONCURRENT_RUNS=4`
+  (8 tables).
+- **If it comes back:** trace each `chrome-headless-shell` to its
+  `telegram_bot.py --env …` parent and read that bot's log; untested lever:
+  `--autoplay-policy=user-gesture-required` (no video; the seat-decay probe's
+  `--noautoplay` still saw windows) or disabling WebGL — measure CPU + window
+  count with `verify_baccarat.py` before touching the hedge engine.
+
 ## 2026-12-09 — funcrash baccarat: bot not replying to /run & /pair; then every run died at setup with `HTTP Error 400` — Geonix `.222` refuses CapSolver
 - **Seen as:** operator's `/run 8 100 70` and `/pair …` got no reply at all.
   Then, after restart, the log: `main.GameTabWalled: the 'Baccarat A' launch
