@@ -26,6 +26,43 @@ Template:
 
 ---
 
+## 2026-12-09 — funcrash baccarat: bot not replying to /run & /pair; then every run died at setup with `HTTP Error 400` — Geonix `.222` refuses CapSolver
+- **Seen as:** operator's `/run 8 100 70` and `/pair …` got no reply at all.
+  Then, after restart, the log: `main.GameTabWalled: the 'Baccarat A' launch
+  tab was answered by the WAF, not the site` → `solve_aws_waf_token` →
+  `_capsolver_post` → `urllib.error.HTTPError: HTTP Error 400: Bad Request`.
+- **Cause:** TWO things. (1) The bot was **down** — it crashed at 00:50 with a
+  Playwright `Error: write EPIPE` (node driver; its Chromium was killed
+  externally, same pattern as 2026-12-08's cross-bot `pkill`), and its tmux
+  window died with it, so the `while true` wrapper (which only restarts the
+  python *inside* its window) never ran. (2) The real blocker: funcrash's
+  game-launch tab throws an AWS WAF wall that CapSolver must solve **through
+  the game's own proxy** (tokens are IP-bound). funcrash was pinned to Geonix
+  **`103.171.77.222`**, and CapSolver's `createTask` gets
+  `{"errorCode":"ERROR_PROXY_CONNECT_REFUSED","errorDescription":"custom proxy
+  connect failed."}` (HTTP 400) for it — **the whole `103.171.77.x` pair
+  (`.154` + `.222`) refuses CapSolver's source**, while `.207`/`.111`/`.6`/`.197`
+  accept it. Both refused IPs still tunnel fine from the VPS, so they look
+  healthy until a hard WAF captcha appears. (The 12-08 entry below picked `.222`
+  precisely because `.154` 400'd — but never tested `.222`, which 400s the same.)
+- **Seen before?** The EPIPE/external-Chromium-kill: yes — 2026-12-08. The
+  CapSolver proxy-connect-refused on `.154`: noted 12-08 but not understood as a
+  whole-subnet property until now.
+- **Money:** safe. No bets lost — failed setups stake nothing; the last real
+  rounds (6–9/70, Pair #8) hedged cleanly, balances intact.
+- **Fix:** (1) restarted the bot in a fresh `funcrash baccarat` window via
+  `.run_funcrash_gameplay.sh`. (2) moved it off `.222` to Geonix **`.207`**
+  (`103.163.54.207`, clean Indian residential, CapSolver-reachable, not a
+  second live-table bot — winclash baccarat holds `.111`).
+  `bot_settings.funcrash.gameplay.json` proxy → `.207`; backup
+  `~/backups/funcrash-geonix-207-20261209/`. cricmatch gameplay left on `.222`
+  (its casino has no launch WAF, never calls CapSolver).
+- **If it comes back:** `curl -s -X POST https://api.capsolver.com/getBalance`
+  to confirm the key, then reproduce `createTask` with the game's proxy and read
+  the 400 **body** — `ERROR_PROXY_CONNECT_REFUSED` means pick a reachable IP
+  (`.207`/`.111`/`.6`), not `.154`/`.222`. See CLAUDE.md §1 pool table and the
+  `geonix-spare-proxies` memory.
+
 ## 2026-12-08 — funcrash baccarat: Pair #8 "the Player table's live feed has stopped updating" — the Evolution/Lumina freeze, now on baccarat too; moved to Geonix
 - **Seen as:** `[Pair #8] ⏳ Attempt 1: missed the betting window (the Player
   table never showed a betting window in 150s while the Banker one showed 33 of
