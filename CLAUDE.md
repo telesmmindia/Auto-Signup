@@ -2185,6 +2185,19 @@ still the owner's operational data). `run_cmd` appends a run record after **ever
 `/run`, success or not; `/runlog` reads the per-round `rounds` list plus
 `start_balance`/`ended_at` from `run_paired_hedge`'s summary — don't drop them.
 
+Each round also records `at` and **`gap`** (seconds since the previous hedged
+round, 2026-12-09), and `/runlog` prints the per-round gap plus avg/fastest/
+slowest and a count of rounds over 1.6x the fastest. **That is the measurement
+for "the bot is skipping bets"**: a table deals on a fixed cadence (Stock
+Market ~45-85s between windows, baccarat ~35s), so a gap of about twice the
+fastest one means the bot sat out a window rather than betting it. On Stock
+Market the suspect is the cash-out step — `settle_secs` (90) waiting for both
+portfolios to move, then up to `CASHOUT_CLICK_WINDOW_SECS` (30) of clicking,
+which can overrun the gap to the next window. Read a real run's gaps before
+changing any of those numbers; the one long run measured so far (cricmatch
+run #214, 50/50 rounds in 37m28s) averaged **45s a round**, i.e. no skipping
+at all on that table. Rows written before this date carry no timing.
+
 ### `run_paired_hedge(...)` — the engine
 
 Reuses `login()`/`open_casino_lobby()`/`search_and_open_game()`/

@@ -3286,11 +3286,28 @@ async def runlog_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "━━━━━━━━━━━━━━",
         f"Start   {RUN_GAME.side_a_icon} {_bal(sb.get('banker'))}   {RUN_GAME.side_b_icon} {_bal(sb.get('player'))}",
     ]
+    # The gap column is how a SKIPPED window shows up: the table deals on a
+    # fixed cadence, so a round that took about twice the usual gap means the
+    # bot sat out a window rather than betting it. Printed per round and
+    # averaged below, so "it is skipping bets" becomes a number instead of an
+    # impression. Rounds recorded before 2026-12-09 carry no timing.
+    gaps = [rr["gap"] for rr in rec.get("rounds", []) if rr.get("gap")]
     for rr in rec.get("rounds", []):
-        lines.append(f"R{rr['round']}      {RUN_GAME.side_a_icon} {_bal(rr.get('banker'))}   {RUN_GAME.side_b_icon} {_bal(rr.get('player'))}")
+        gap = f"  +{rr['gap']:.0f}s" if rr.get("gap") else ""
+        lines.append(f"R{rr['round']}      {RUN_GAME.side_a_icon} {_bal(rr.get('banker'))}   "
+                     f"{RUN_GAME.side_b_icon} {_bal(rr.get('player'))}{gap}")
     lines.append(
         f"Final   {RUN_GAME.side_a_icon} {_bal(fb.get('banker'))} ({_net_tag(sb.get('banker'), fb.get('banker'))})"
         f"   {RUN_GAME.side_b_icon} {_bal(fb.get('player'))} ({_net_tag(sb.get('player'), fb.get('player'))})")
+    if gaps:
+        lines.append(
+            f"⏱ Gap between rounds: avg {sum(gaps)/len(gaps):.0f}s · "
+            f"fastest {min(gaps):.0f}s · slowest {max(gaps):.0f}s")
+        slow = [g for g in gaps if g > 1.6 * min(gaps)]
+        if slow:
+            lines.append(
+                f"   {len(slow)} of {len(gaps)} rounds took over 1.6x the "
+                f"fastest gap — those are windows the bot sat out.")
     notes = [m for m in rec.get("messages", []) if m]
     if notes:
         lines.append("━━━━━━━━━━━━━━")

@@ -49,6 +49,7 @@ import string
 import subprocess
 import sys
 import threading
+import datetime
 import time
 import urllib.error
 import urllib.request
@@ -5501,6 +5502,8 @@ def run_paired_hedge(banker_creds, player_creds, amount, rounds,
         max_attempts = max(rounds * 4, 20)
         consecutive_failures = 0
         attempt = 0
+        # Wall-clock of the last hedged round, for the per-round `gap` below.
+        last_round_at = None
         while summary["rounds_done"] < rounds:
             if should_stop():
                 summary["stop_reason"] = "stopped_by_user"
@@ -6037,8 +6040,21 @@ def run_paired_hedge(banker_creds, player_creds, amount, rounds,
             bal_p = p_fut.result()
             summary["final_balance"]["banker"] = bal_b
             summary["final_balance"]["player"] = bal_p
+            # `at`/`gap` make a SKIPPED window visible. The table deals a
+            # window on a fixed cadence (Stock Market ~45-85s, baccarat ~35s),
+            # so a round that took two cadences means the bot sat out a window
+            # -- on Stock Market that is usually the cash-out step overrunning
+            # the gap to the next one. Without a timestamp per round the run
+            # record cannot tell "50 rounds in 37 minutes" from "50 rounds in
+            # 70 minutes", which is exactly the question "it is skipping bets"
+            # asks. Seconds, from the previous hedged round.
+            now = time.time()
             summary["rounds"].append(
-                {"round": rnd, "amount": amount, "banker": bal_b, "player": bal_p})
+                {"round": rnd, "amount": amount, "banker": bal_b, "player": bal_p,
+                 "at": datetime.datetime.now().isoformat(timespec="seconds"),
+                 "gap": (round(now - last_round_at, 1)
+                         if last_round_at is not None else None)})
+            last_round_at = now
             progress(f"✅ Round {rnd}/{rounds} hedged · ₹{amount}/side\n"
                      f"   {game.side_a_icon} {banker_creds['username']} "
                      f"({game.side_a_label}): ₹{bal_b}\n"
