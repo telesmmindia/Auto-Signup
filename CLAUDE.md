@@ -2490,6 +2490,19 @@ throttling`, `--disable-backgrounding-occluded-windows`,
 `--disable-renderer-backgrounding`), passed by `_launch_pw_browser()`. **Any
 new launch path that will hold a live table open must pass them too.**
 
+⚠️ **Its price: EVERY tab in that browser is drawn at full rate, not just the
+game.** The table opens in a new tab and the site's own homepage used to stay
+open behind it, so on funcrash an animated casino front page was redrawn
+non-stop in software (SwiftShader — the VPS has no GPU): **14.6 cores per
+seat**, one 2-seat hedge run put the 32-core box at 92% (2026-12-09).
+`_park_site_tab()` now points that tab at `about:blank` at the end of
+`_open_table_for()` (and `mines.py` does the same): **0.7 core per seat**,
+same betting windows, video still playing. The Evolution table itself is
+cheap. `--disable-gpu`, blocked autoplay and pausing the video were all
+measured and save ~nothing. **Any new path that opens a game in a second tab
+must park the first one.** Measure with `probe_render_cost.py` (read-only;
+its `tabs` field lists what is open behind the game).
+
 This **supersedes** the earlier "not established" verdict and corrects one of
 its conclusions: concurrency *was* the trigger after all. The 2026-08-18
 khelofun probe that "ruled out concurrency" held four seats and saw 27/60 on

@@ -500,6 +500,18 @@ def _open_once(browser, username, password, site_url, proxy_conf, proxy,
     say("📡 waiting for the client")
     frame = wait_for_client(game_page)
     say("✅ table ready")
+    # Park the site's own tab: _open_game_direct() opened the game in a NEW
+    # tab, and the site homepage left behind it keeps being drawn at full
+    # rate (_ANTI_THROTTLE_ARGS) in software -- ~14 cores per seat on funcrash,
+    # 2026-12-09; see main._park_site_tab. Nothing below reads `page` again.
+    # Inline rather than calling main's helper: the Mines checkout on the VPS
+    # runs an older main.py that does not have it.
+    if page is not game_page:
+        try:
+            if not page.is_closed():
+                page.goto("about:blank", wait_until="commit", timeout=10000)
+        except Exception:
+            pass  # cosmetic: a failed park only costs CPU, never the seat
     return context, page, game_page, frame
 
 

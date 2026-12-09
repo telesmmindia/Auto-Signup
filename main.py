@@ -5066,7 +5066,33 @@ def _open_table_for(browser, username, password, site_url, category, tile_text,
         context.close()
         raise RuntimeError(f"table never became live (stuck loading) for {username}")
     progress(f"✅ Table ready{tag}")
+    _park_site_tab(page, game_page)
     return context, page, game_page, frame
+
+
+def _park_site_tab(page, game_page):
+    """Point the site's own tab at about:blank once the game has a tab of its own.
+
+    The table opens in a NEW tab (_open_game_direct, and the lobby-tile route),
+    leaving the site's logged-in homepage open behind it. Nothing reads that tab
+    again -- run_paired_hedge discards it, tournament.Seat and mines store it
+    unused -- but _ANTI_THROTTLE_ARGS stop Chromium slowing a hidden tab, so a
+    casino front page full of animated banners kept being drawn at full rate,
+    in software, on a VPS with no GPU. Measured 2026-12-09 with
+    probe_render_cost.py on funcrash, same account and table: 1459% CPU (14.6
+    cores) per seat as before, 70% with this tab parked -- same betting windows,
+    video still playing, both bet spots still on top. One hedge run (2 seats)
+    had put the 32-core box at 92%.
+
+    Cookies stay in the context, so the login is untouched. Never parks the game
+    tab itself: the bonus "CHOOSE CHIPS" path navigates the SAME tab."""
+    if page is None or page is game_page:
+        return
+    try:
+        if not page.is_closed():
+            page.goto("about:blank", wait_until="commit", timeout=10000)
+    except Exception:
+        pass  # cosmetic: a failed park only costs CPU, never the seat
 
 
 class _HedgeStopped(Exception):
@@ -6208,10 +6234,29 @@ def main():
                                      "e.g. success, failed, phone_taken")
     ap.add_argument("--filter-url", help="filter --list/--export-csv to signups made "
                                          "against this exact site URL")
+    # Day and link filters, the CLI half of the bot's /export words. --day is
+    # the shorthand (today, yesterday, 7d, 2026-12-09, a..b); --since/--until
+    # set either end on their own. --btag is the "which link" filter and is
+    # usually what is wanted over --filter-url: the url column is an exact
+    # match and is NULL for every signup that used the default SITE_URL.
+    ap.add_argument("--day", metavar="WHEN",
+                    help="filter --list/--export-csv to one day or span: today, "
+                         "yesterday, 7d, 2026-12-09, 2026-12-01..2026-12-09")
+    ap.add_argument("--since", metavar="YYYY-MM-DD",
+                    help="filter to signups made on or after this day (local)")
+    ap.add_argument("--until", metavar="YYYY-MM-DD",
+                    help="filter to signups made on or before this day (local)")
+    ap.add_argument("--btag", metavar="CODE",
+                    help="filter to signups credited to this affiliate code "
+                         "(the referral_code column)")
+    ap.add_argument("--site", metavar="KEY",
+                    help="filter to one site profile's rows, e.g. cricmatch "
+                         "(accounts.db is shared by every bot)")
     ap.add_argument("--export-csv", nargs="?", const="accounts_export.csv", default=None,
                     metavar="PATH", help="export stored accounts to a CSV file and exit "
                                          "(default path: accounts_export.csv; ALL accounts "
-                                         "unless --status/--filter-url filters it)")
+                                         "unless --status/--filter-url/--day/--btag "
+                                         "filters it)")
     args = ap.parse_args()
 
     if args.fast and args.no_submit:
@@ -6221,12 +6266,23 @@ def main():
 
     conn = db.get_connection()
 
+    since, until = args.since, args.until
+    if args.day:
+        span = db.parse_day_filter(args.day)
+        if not span:
+            print(f"--day {args.day!r} is not a day I understand. Try today, "
+                  "yesterday, 7d, 2026-12-09 or 2026-12-01..2026-12-09.")
+            sys.exit(1)
+        since, until = span
+    row_filters = dict(status=args.status, url=args.filter_url, since=since,
+                       until=until, referral_code=args.btag, site=args.site)
+
     if args.list:
-        db.print_accounts(conn, limit=args.limit, status=args.status, url=args.filter_url)
+        db.print_accounts(conn, limit=args.limit, **row_filters)
         return
 
     if args.export_csv:
-        count = db.export_csv(conn, args.export_csv, status=args.status, url=args.filter_url)
+        count = db.export_csv(conn, args.export_csv, **row_filters)
         print(f"Exported {count} account(s) to {args.export_csv}")
         return
 

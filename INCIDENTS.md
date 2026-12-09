@@ -26,29 +26,68 @@ Template:
 
 ---
 
-## 2026-12-09 — VPS "⚠️ High 🔥 CPU" alerts (92%, load 42): one funcrash hedge run
+## 2026-12-09 — VPS "⚠️ High 🔥 CPU" alerts (92%, load 42): the SITE's tab left open behind every live table
 - **Seen as:** `System CPU: Usage: 91.3% (average of last 5 min)`, top two
-  `chrome-headless-shell --type=gpu-process … in Auto-Signup/` at 846–925%
-  EACH, then mysqld ~350%.
-- **Cause:** not a fault — the funcrash baccarat bot's `/run` (pair #10,
-  70 rounds at ₹100, every round hedged) holds 2 live Evolution tables, and
-  each costs **~10 cores**, ~90% of it in the GPU process: no GPU on the VPS,
-  so `--use-angle=swiftshader-webgl` draws the live video in software, and
-  `_ANTI_THROTTLE_ARGS` (load-bearing — see "blind" in CLAUDE.md) keep it
-  drawing at full rate. The 2026-08-22 seat-decay probe held 10 tables at
-  ~40% of the box (~1.3 cores each) on the SAME browser build (1223, since
-  2026-07-05), so per-seat cost is ~8× higher now — cause not established
-  (Evolution's player, or decayed seats flattering the August figure).
-- **Seen before?** yes — 2026-12-08 (a one-seat `verify_baccarat.py`, 6–14 cores).
-- **Fix:** none; the CPU drops when the run ends. At today's cost the box
-  renders only ~2–3 live tables, so two hedge runs at once (any bots) will
-  saturate it — far below spin24star stockmarket's `MAX_CONCURRENT_RUNS=4`
-  (8 tables).
-- **If it comes back:** trace each `chrome-headless-shell` to its
-  `telegram_bot.py --env …` parent and read that bot's log; untested lever:
-  `--autoplay-policy=user-gesture-required` (no video; the seat-decay probe's
-  `--noautoplay` still saw windows) or disabling WebGL — measure CPU + window
-  count with `verify_baccarat.py` before touching the hedge engine.
+  `chrome-headless-shell --type=gpu-process … in Auto-Signup/` at 790–925%
+  EACH, then mysqld ~350%. Owner: the funcrash baccarat bot's `/run` (pair
+  #10, 2 seats). From 21:39 both seats went blind ("the Banker table never
+  showed a betting window in 150s") while still burning ~10 cores each.
+- **Cause: our code.** `_open_game_direct()` (and the lobby-tile route) open
+  the table in a NEW tab and leave the site's logged-in homepage open behind
+  it; nothing reads that tab again, but `_ANTI_THROTTLE_ARGS` stop Chromium
+  slowing a hidden tab, so funcrash's animated casino front page was drawn at
+  full rate in software (SwiftShader — no GPU on the VPS). Measured with the
+  new `probe_render_cost.py`, same account and table, 90s each:
+
+  | funcrash seat | CPU | windows |
+  |---|---|---|
+  | as before | 1459% (14.6 cores) | 2 |
+  | site tab parked on `about:blank` | 70% | 2 |
+  | after the deployed fix (real `_open_table_for`) | 66% | 3 |
+
+  The Evolution table itself is cheap: cricmatch's seat (lighter lobby page
+  behind it) was 82% with the video playing. Ruled out on the way, they save
+  nothing: `--disable-gpu`, `--autoplay-policy=user-gesture-required` (the
+  muted video keeps playing), `--disable-gpu --disable-software-rasterizer`;
+  pausing the `<video>` saved ~0.15 core and showed fewer windows.
+- **Seen before?** yes — 2026-12-08 (a one-seat `verify_baccarat.py` on
+  funcrash, 6–14 cores, read then as "software video rendering").
+- **Fix:** `main._park_site_tab()` points the site tab at `about:blank` at the
+  end of `_open_table_for()` (never the game tab — the bonus-chips path uses
+  the same tab); the same inline in `mines.py`'s `_open_once()` (the Mines
+  checkout runs an older `main.py`). Deployed to both VPS checkouts (backups
+  `~/deploy-bak/20261209-park-site-tab/`) 22:33-22:41 and all 15 live-table
+  bots restarted (4 gameplay, 5 stockmarket, 4 tournament watchers, 2 mines;
+  none had a table open). ⚠️ Only funcrash gameplay has a `while true`
+  wrapper; the rest run bare in their tmux windows, and **three log through a
+  pipe** — both mines bots (`2>&1 | tee -a mines_bot[.playcric365].log`) and
+  spin24star stockmarket (`| tee -a spin24star_stockmarket_bot.log`). Relaunch
+  those with the `tee`, not a `>>` redirect.
+- **Also seen:** a CapSolver `HTTP Error 400` during hedge SETUP is not caught
+  — the operator's `/run` died with `Unhandled exception in handler` (21:46:50,
+  funcrash). It hit `.207`, which the entry below says accepts CapSolver, so
+  that 400 is intermittent there.
+- **If it comes back:** trace each `chrome-headless-shell` to its parent bot,
+  then `probe_render_cost.py --env <bot env> --pair N --side banker` — its
+  `tabs` field lists what is open behind the game.
+
+## 2026-12-09 — cricmatch: the ELB now 403s the `HeadlessChrome` user agent (every browser path)
+- **Seen as:** `login failed for <user>: Could not find the LOGIN button.
+  [page URL: https://cricmatch247.com/?btag=211079 | title: '403 Forbidden']`
+  through the cricmatch gameplay bot's proxy, while the HTTP balance check
+  through the SAME proxy worked.
+- **Cause:** site-side. Same URL, same proxy, UA the only variable:
+  `HeadlessChrome/140` → `403`, `server: awselb/2.0`; `Chrome/140` → `200`
+  (449 KB page). `sites/cricmatch.py` sets no `user_agent`, so every cricmatch
+  BROWSER path (gameplay, stockmarket, tournament, the balance checker's
+  browser fallback, the signup browser path) now dies at the homepage.
+  `--fast`/HTTP paths send a real UA and are unaffected.
+- **Seen before?** same class as winclash (2026-08-29) and playcric's Spribe
+  CDN — both fixed by setting `SiteProfile.user_agent`.
+- **Fix:** not yet — the owner's call. Setting `user_agent` in
+  `sites/cricmatch.py` (as winclash/funcrash/playcric do) is the known fix.
+- **If it comes back:** `curl -A '…HeadlessChrome/140…'` vs a Chrome UA
+  through the bot's proxy.
 
 ## 2026-12-09 — funcrash baccarat: bot not replying to /run & /pair; then every run died at setup with `HTTP Error 400` — Geonix `.222` refuses CapSolver
 - **Seen as:** operator's `/run 8 100 70` and `/pair …` got no reply at all.
