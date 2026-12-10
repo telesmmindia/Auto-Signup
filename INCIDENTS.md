@@ -26,6 +26,30 @@ Template:
 
 ---
 
+## 2026-12-10 — starexch signup bot: "not replying" = it was not running since 2026-12-09 ~21:49
+- **Seen as:** operator: "startexch singup bot is not replying".
+- **Cause:** **the bot was down, and so was its tmux window** ("starexch
+  signup" no longer existed in `autosignup`). No `telegram_bot.py --env
+  .env.starexch.signup` process anywhere; `logs_starexch_signup.log` ended at
+  2026-12-09 21:49 on an ordinary `Transient Telegram network error` line with
+  no shutdown message — killed, not crashed. Every OTHER signup bot (cricmatch,
+  khelofun, playcric365, funcrash, spin24star, winclash) had been restarted
+  ~22:46 that evening for the `/export` filters (entry 2026-12-09); starexch's
+  was evidently stopped in that sweep and never started again. Down ~21h.
+- **Seen before?** same class: yes — 2026-12-09 funcrash baccarat (window died
+  with the bot, so the `while true` inside it never ran).
+- **Money / data:** nothing lost; signups simply were not taken while it was
+  down. Settings intact (fast on, btag `230853`, DataImpulse mobile proxy —
+  alive, see the proxy entry above). No other process held its token.
+- **Fix:** recreated window "starexch signup" running
+  `while true; do .venv/bin/python telegram_bot.py --env .env.starexch.signup
+  >> logs_starexch_signup.log 2>&1; sleep 5; done`. Up at 19:10:45
+  (`Application started`, no `Conflict`).
+- **If it comes back:** `ps -eo args | grep "telegram_bot.py --env"` against
+  the list of `.env.*` with `BOT_MODE=signup` (7: cricmatch, khelofun,
+  playcric365, funcrash, spin24star, winclash, starexch). After ANY mass
+  restart, check all seven are back — a window that dies takes its loop with it.
+
 ## 2026-12-10 — rotating proxy logins: which still have validity
 - **Seen as:** operator: "is rotating proxy left / validity is left?"
 - **Checked:** every DataImpulse / proxy-cheap login saved in the VPS checkout,
