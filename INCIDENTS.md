@@ -26,6 +26,47 @@ Template:
 
 ---
 
+## 2026-12-10 — starexch Stock Market: every run "game tab opened but its UI frame never loaded" = Evolution refuses launches from our proxy IPs
+- **Seen as:** runs #2–#5 (pairs #2 and #3, 13:04–13:30), every attempt of
+  every seat: `⏳ Opening UP table for alokmukherjee6295 — attempt N/4 failed:
+  game tab opened but its UI frame never loaded`, ending `🛑 Could not open the
+  tables`, 0 rounds. All went out through `103.163.55.6` (first line of
+  `proxies.hedge.starexch.stockmarket.txt`). Run #1 was the separate "site
+  dropped … login session" message.
+- **Cause: Evolution refuses to START the game when the launch comes from our
+  proxy IPs.** The bot's message hides it: the tab does open, at
+  `ezugi.evo-games.com/entry?cc=1&params=…` (starexch's launch, casino
+  `ezugi00000000001`), and that page says only **"There was an internal server
+  error."** — so `find_game_frame()` has no frame to find. Read-only
+  `verify_baccarat.py` on Baccarat A (the Stock Market entry table), same code:
+
+  | from | exit | result |
+  |---|---|---|
+  | VPS | `103.163.55.6` (`alokmukherjee6295`) | internal server error |
+  | VPS | `103.25.1.111` (`alkachandra334`) | internal server error |
+  | Mac | home broadband, no proxy (`alokmukherjee6295`) | **table ready, 2 windows in 60s, PASS** |
+  | Mac | `103.163.55.6` (`alokmukherjee6295`) | internal server error |
+
+  So it is the exit IP, not the account, the code, the VPS or starexch.
+  Seats through proxies DID open this morning (10:33–10:48, see the entry
+  below), so the refusal started between ~10:48 and 12:56 — after ~10 test
+  seats in the morning and before this bot's ~36 seat attempts. Whether it
+  is a throttle that lifts or a lasting block on these addresses is not yet
+  known. Note `.111` reached Evolution's table fine on **spin24star** at
+  12:44–12:53, so it is not a blanket Evolution ban on that address — it is
+  specific to starexch's launch route (or to how often it was used).
+- **Seen before?** the message: yes — 12-04 (spin24star, "UI frame never
+  loaded" through 51.x). The cause behind it is first read here: "internal
+  server error" on the `/entry` page.
+- **Money:** none — no table was ever reached, nothing staked.
+- **Fix:** none applied. Don't keep re-running `/run` on this bot: each run is
+  8 seat attempts, i.e. 8 more launches from the refused addresses.
+- **If it comes back / next check:** after a long pause, ONE read-only
+  `verify_baccarat.py <user> <pass> --url https://starexch555.com --proxy <line>`
+  from the VPS. Table ready = the refusal has lifted; "internal server error"
+  on `ezugi.evo-games.com/entry` = still refused, and the bot needs exit IPs
+  Evolution accepts (a new source), or a normal broadband line.
+
 ## 2026-12-10 — spin24star Stock Market: pair #158/#159 "Could not select the ₹200 chip" (rail `[300, 300, 100, 10, …]`), then Code 2021 — someone else is betting on the accounts
 - **Seen as:** three runs on `yadav76789` (UP) / `Abhaypatel781871` (DOWN),
   `/run … 200 69`, all 0 rounds:
