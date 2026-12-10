@@ -76,9 +76,26 @@ Template:
   sends every account through `next_proxy()` with no fallback, the file has
   not changed since 10-22 and both bots started 11-04, so every site request
   they make now fails. The 12-07 entry said "check the two exchange bots";
-  this is that check. Fix = unblock that DataImpulse login (dashboard/billing
-  — the bots pick it up with no restart, same line) or point both envs at
-  another proxy file and restart them.
+  this is that check.
+- **Fixed 19:20 (operator's choice: reuse the working mobile login).** New
+  `proxies.dataimpulse.mobile.txt` on the VPS (mode 600, in
+  `.git/info/exclude`) holding the signup bots' DataImpulse MOBILE login;
+  `EXCHANGE_PROXY_FILE` in `.env.exchange` and `.env.starexch.exchange`
+  pointed at it (backups `~/backups/exchange-proxy-20261210/`). Pre-check
+  through it: khelstake24 and starexch555 `GET /` → 200, csrf present, ~450 KB,
+  6–9s. Both bots restarted in their windows (27 "khelstake exchange", 28
+  "starexch-exch") — they had been started by hand with no loop, so they now
+  run `while true; … | tee -a logs_{khelstake,starexch}_exchange.log`.
+  Startup: khelstake **4/9** logged in (4 "Invalid username or password":
+  vishu12, Jeshuuu, SharmaNandi6798, Jiang22; 1 read timeout: Mallika02),
+  starexch **8/11** (ChitnisYogesh2383 "Account has been Blocked",
+  AnjaliChandran2947 wrong password, `9552778147` read timeout — that one also
+  answered "Invalid username or password" this morning). So only the 2
+  timeouts touch the proxy; `/relogin` retries them.
+- ⚠️ **These two bots now spend the signup bots' metered mobile data** (~450 KB
+  per login, plus pages/odds when used). If DataImpulse runs dry, signups AND
+  these two exchange bots stop together. To undo: restore the env backups (or
+  point at a renewed `proxies.txt`) and restart the two windows.
 - **If it comes back:** same check; the reason is the status line of the 407.
 
 ## 2026-12-10 — starexch Stock Market: every run "game tab opened but its UI frame never loaded" = Evolution refuses launches from our proxy IPs
