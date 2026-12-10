@@ -69,6 +69,16 @@ Template:
   proxy-cheap 401 2026-12-05.
 - **Fix:** none; status only. Neither working login can hold a live table
   (entry below), so this does not change the Stock Market answer.
+- **⚠️ Two exchange bots are on the BLOCKED login and cannot work:** khelstake
+  (`.env.exchange`) and starexch (`.env.starexch.exchange`) both set
+  `EXCHANGE_PROXY_FILE=proxies.txt`, which holds one line — the `e5e389…`
+  login answering `407 USER_BLOCKED` (since at least 12-07). `exchange.py`
+  sends every account through `next_proxy()` with no fallback, the file has
+  not changed since 10-22 and both bots started 11-04, so every site request
+  they make now fails. The 12-07 entry said "check the two exchange bots";
+  this is that check. Fix = unblock that DataImpulse login (dashboard/billing
+  — the bots pick it up with no restart, same line) or point both envs at
+  another proxy file and restart them.
 - **If it comes back:** same check; the reason is the status line of the 407.
 
 ## 2026-12-10 — starexch Stock Market: every run "game tab opened but its UI frame never loaded" = Evolution refuses launches from our proxy IPs
