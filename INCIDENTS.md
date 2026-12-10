@@ -81,6 +81,18 @@ Template:
   every `/run`, no restart. Backup `~/backups/starexch-sm-proxies-20261210/`.
   Note none of the four has yet been watched for a full Stock Market round —
   the sweep stopped at Baccarat A.
+- **Rotating proxies were tried too (same check) and do not work:**
+  - DataImpulse MOBILE (`gw.dataimpulse.com:823`, `__cr.in`, the signup bots'
+    main proxy): try 1 logged in and opened the casino, but the Baccarat A tile
+    never opened a game tab (`could not open the 'Baccarat A' table`, 138s);
+    try 2, other account, the starexch homepage did not load in 60s
+    (`Page.goto: Timeout 60000ms`). Same per-connection-IP problem as every
+    other BROWSER path on this gateway (§1) — and a live video table would
+    burn the metered mobile plan even if it opened.
+  - proxy-cheap: every login in `proxies.airtel.txt` and `proxies.mobile.txt`
+    answers **`401 unauthorized`** over plain HTTP (the browser shows it as
+    `ERR_TUNNEL_CONNECTION_FAILED`), i.e. those are the old pre-12-05 logins.
+    The renewed login was not tested here.
 - **If it comes back / next check:** after a long pause, ONE read-only
   `verify_baccarat.py <user> <pass> --url https://starexch555.com --proxy <line>`
   from the VPS. Table ready = the refusal has lifted; "internal server error"
