@@ -59,8 +59,28 @@ Template:
   loaded" through 51.x). The cause behind it is first read here: "internal
   server error" on the `/entry` page.
 - **Money:** none — no table was ever reached, nothing staked.
-- **Fix:** none applied. Don't keep re-running `/run` on this bot: each run is
-  8 seat attempts, i.e. 8 more launches from the refused addresses.
+- **It is per ADDRESS, not all of them.** A sweep right after (one read-only
+  launch per line, ~13:45–14:00, the pair's two accounts alternating):
+
+  | address | answer |
+  |---|---|
+  | `103.204.22.197` | **game opened**, 2 windows in 45s |
+  | `103.171.77.154` | **game opened**, 1 window |
+  | `51.146.3.8` | **game opened**, 1 window |
+  | `103.163.54.207` | **game opened**, 0 windows in 45s (marginal) |
+  | `103.163.55.6`, `103.25.1.111` | internal server error on `/entry` |
+  | `51.146.2.36`, `.164`, `.95`, `51.146.1.77`, `51.146.2.102` | Code 2021 |
+  | `103.171.77.222` | login failed (lobby nav + re-login) |
+
+  The bot always takes the first free line, and the first line was `.6` —
+  one of the refused ones — so every single-pair run failed.
+- **Fix:** `proxies.hedge.starexch.stockmarket.txt` on the VPS reordered to the
+  four that opened (`.197`, `.154`, `51.146.3.8`, `.207`), the other eight
+  commented out with what each answered (`# OFF (…)`), so a 5th concurrent
+  `/run` is refused with a reason instead of failing at setup. Re-read on
+  every `/run`, no restart. Backup `~/backups/starexch-sm-proxies-20261210/`.
+  Note none of the four has yet been watched for a full Stock Market round —
+  the sweep stopped at Baccarat A.
 - **If it comes back / next check:** after a long pause, ONE read-only
   `verify_baccarat.py <user> <pass> --url https://starexch555.com --proxy <line>`
   from the VPS. Table ready = the refusal has lifted; "internal server error"
