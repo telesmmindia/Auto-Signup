@@ -26,6 +26,54 @@ Template:
 
 ---
 
+## 2026-12-10 — spin24star Stock Market: pair #158/#159 "Could not select the ₹200 chip" (rail `[300, 300, 100, 10, …]`), then Code 2021 — someone else is betting on the accounts
+- **Seen as:** three runs on `yadav76789` (UP) / `Abhaypatel781871` (DOWN),
+  `/run … 200 69`, all 0 rounds:
+  - #303 02:51 — `the two tables shared 32 open window(s) but TOTAL BET never
+    read 0/0 -- a board stuck staged or settling` (stopped by the operator).
+  - #304 11:56 — `Could not select the ₹200 chip on the DOWN side (chips [300,
+    300, 100, 10, 50, 100, 200, 500, 2500], currently selected ₹100)`.
+  - #305 12:26 — `did not reach the game provider (… /error/2021): Technical
+    Error Occurred`, then `game tab opened but its UI frame never loaded` ×2,
+    then `AWS WAF refused the login request itself (HTTP 405, action=captcha)`.
+- **Cause, as far as it was measured:**
+  - **These accounts are being bet on outside the bot.** A read-only
+    `verify_stockmarket.py` at 12:45 found the DOWN account with a **₹300
+    position open** (TOTAL BET 300, portfolio moving 300 → 283.5 → 507) that
+    the bot never placed — it has never staked on this pair, and it stakes
+    ₹200. Balances moved too: UP ₹6,286 → ₹7,310, DOWN ₹6,137 → ₹5,312 since
+    02:51 (combined about flat, as manual hedging would leave it). The extra
+    `300, 300, 100` "chips" are those bets' chip stacks on the board (they carry
+    `data-role="chip"`), and a staged board is why TOTAL BET never read 0/0.
+  - **The table freeze is NOT only the Lumina 51.x range.** This bot's
+    `proxies.spin24star.stockmarket.txt` still lists `51.194.232.164` first, so
+    every run since 12-04 left from it (the 12-09 Geonix-first reorder skipped
+    this file). Through Geonix `103.25.1.111` both accounts logged in and
+    seated on `StockMarket00001` in ~105s, but the UP table counted 10 → 1 and
+    **froze on "PLACE YOUR BETS 1" for 141 of 150 samples**, and the DOWN one
+    went blank after one window. Same freeze as 12-03…12-07.
+  - **Code 2021 is not the proxy either.** The UP account launched from the
+    Mac on home broadband, no proxy, got Code 2021 twice in a row (12:58,
+    13:01), minutes after the same account had seated fine through `.111`.
+    It is something about the account's Evolution session — a second session
+    on it elsewhere is the leading guess, not proven.
+  - CapSolver vs Geonix today: `.111` accepted 4/4 `createTask`s, `.207`
+    refused 3/4 (`ERROR_PROXY_CONNECT_REFUSED`), `.6` refused. The 12-09 entry
+    called `.207`/`.6` reachable — it is intermittent, not fixed per IP.
+- **Seen before?** chip text: yes — 2026-11-29 (that time an EMPTY account;
+  this time the balance guard passed and the board was occupied). Freeze /
+  2021 / UI-frame: yes — 2026-12-03, 12-04, 12-07.
+- **Money:** the bot staked nothing in #303–#305. The balance changes and the
+  ₹300 position came from somewhere else.
+- **Fix:** none applied. Proxy file left as is — moving to `.111` did not stop
+  the freeze, so it would only trade one failure for another.
+- **If it comes back:** before any `/run`, ask whether anyone is logged into
+  the two accounts on a phone/browser — Evolution shows that person's bets on
+  our board and the bot cannot work beside it. Then `verify_stockmarket.py`
+  (read-only) on each account: `_read_total_bet` / `read_portfolio` must be
+  0/None before the bot bets; a non-zero reading means someone else's stake.
+  Note the open question: Code 2021 from a clean home line.
+
 ## 2026-12-10 — starexch Stock Market: "Evolution's lobby frame never appeared"
 - **Seen as:** `RuntimeError: Evolution's lobby frame never appeared (for
   <account>)` from `verify_stockmarket.py` on starexch555 — after a clean
