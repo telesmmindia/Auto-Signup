@@ -60,12 +60,28 @@ Template:
   and compare with `--settle live`. It dumps every frame's URL, inputs and
   visible texts after the LOBBY click, so a changed category-tab set (the
   markers `_find_provider_lobby_frame()` matches) shows up immediately.
-- **Unrelated flakiness seen in the same session, worth knowing:** `could not
-  open the 'Baccarat A' table for <account>` came and went on starexch across
-  accounts and IPs, and one account answered `Login did not complete (session
-  never became authenticated -- credentials rejected or the login was
-  throttled)`. Both are the documented per-account / per-exit-IP throttles, not
-  this bug — retry on another account and another address before debugging.
+- **Still open after the fix — the table has not been seen DEALING.** The one
+  clean seat reached `StockMarket00001` with `SM_Up`/`SM_Down`/`cash-out` all
+  present, then reported **0 betting windows in 90s** with an EMPTY
+  instruction banner and `read_game_balance: None`. 90s is marginal against
+  this table's ~85s cycle, so that is one sample, not a verdict. Re-run
+  `verify_stockmarket.py --secs 240` and read the banner tally it now prints.
+- **Entry-tile flakiness, clustered in TIME rather than by account or IP:**
+  `could not open the 'Baccarat A' table for <account>` . Every seat between
+  10:33 and 10:48 opened the tile; every one from 10:45 on failed, across four
+  different accounts and five different exit IPs, having run ~10 seats in 25
+  minutes from one box. So suspect a casino-launch throttle earned by the
+  testing itself before suspecting the account or the address — and stop
+  seating rather than hammering, which is what escalates these everywhere else
+  in this repo.
+- **The roster is smaller than the sheet suggests** (checked over HTTP, ~3-6s
+  each, no browser, nothing blocked): of 8 rows, `9552778147` answers
+  **"Invalid username or password"** (which is what the earlier `Login did not
+  complete …` really was — not a throttle) and `ChitnisYogesh2383` answers
+  **"Your Account has been Blocked please contact us."**. Two more hold ₹4 and
+  ₹3.48, i.e. below anything playable. That leaves **four usable accounts**.
+  Note their real balances are **₹1,000–1,120**, not the ₹5,237–5,312 the
+  sheet's BALANCE column shows — read the live figure, not the sheet.
 
 ## 2026-12-09 — every game bot now rotates its exit IP per /run; /export can filter by day and by link
 - **Seen as:** operator: "Rotating on all game bot baccarat and stock market"
