@@ -26,6 +26,27 @@ Template:
 
 ---
 
+## 2026-12-10 — rotating proxy logins: which still have validity
+- **Seen as:** operator: "is rotating proxy left / validity is left?"
+- **Checked:** every DataImpulse / proxy-cheap login saved in the VPS checkout,
+  plain-HTTP `curl -x … http://ip-api.com`, 3 tries each, reason line read:
+
+  | login (user prefix) | saved in | answer |
+  |---|---|---|
+  | DataImpulse `45c1c9…__cr.in` | all 6 signup bots' `bot_settings.*.json` | **200**, Jio mobile (1 of 3 exits Amazon `hosting:true`) |
+  | DataImpulse `ca1f13…__cr.in` | `prince bot/config.py` (bit.ly bot) | **200**, Jio mobile |
+  | DataImpulse `7d8901…`, `a628fe…` | `prince bot/config.py` (old) | `407 TRAFFIC_EXHAUSTED` |
+  | DataImpulse `e5e389…` | `proxies.txt` (residential) | `407 USER_BLOCKED` |
+  | proxy-cheap, all 5 (`proxies.mobile.txt`, `proxies.airtel.txt`, `.env.starexch.balance`) | | `401 unauthorized` |
+
+  Remaining GB / expiry dates are only on the providers' dashboards. The
+  renewed (2026-12-05) proxy-cheap login is not saved anywhere in this checkout.
+- **Seen before?** yes — USER_BLOCKED 2026-12-07, TRAFFIC_EXHAUSTED 2026-10-25,
+  proxy-cheap 401 2026-12-05.
+- **Fix:** none; status only. Neither working login can hold a live table
+  (entry below), so this does not change the Stock Market answer.
+- **If it comes back:** same check; the reason is the status line of the 407.
+
 ## 2026-12-10 — starexch Stock Market: every run "game tab opened but its UI frame never loaded" = Evolution refuses launches from our proxy IPs
 - **Seen as:** runs #2–#5 (pairs #2 and #3, 13:04–13:30), every attempt of
   every seat: `⏳ Opening UP table for alokmukherjee6295 — attempt N/4 failed:
