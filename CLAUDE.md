@@ -2374,6 +2374,20 @@ Differences, all confirmed live:
 - The LOBBY button only exists once the entry game has rendered, and
   `find_game_frame()` can return during the loading screen — so
   `_open_via_provider_lobby()` **polls** for the button.
+- ⚠️ **Polling for the button is not enough: the entry table must be LIVE
+  before the hop** (2026-12-10). The button renders before the Evolution
+  client can act on it, so the click is silently ignored and the lobby frame
+  never appears — `_open_table_for()` ran the hop *before* its
+  `wait_for_live_table()`, so the entry table was never waited for at all.
+  Measured on starexch with the settle as the only variable: clicking as soon
+  as the button turned visible failed every time (3 clicks × 12s), while
+  waiting for the entry table to report live opened the lobby **3.6s after a
+  single click**. cricmatch/khelofun/playcric were winning that race, not
+  avoiding it. The wait is **not fatal** — an entry table that never reports
+  live falls through to the hop anyway, so the worst case is the old
+  behaviour one wait later. `probe_provider_lobby.py` (read-only) is the tool:
+  it dumps every frame around the LOBBY click and runs it with no settle,
+  after `wait_for_live_table`, or after a flat wait.
 - `read_game_balance()` and `_read_total_bet()` work unchanged.
 
 **Cash-out is ON (`needs_cashout = True`), and that is deliberate.** ⚠️ This
