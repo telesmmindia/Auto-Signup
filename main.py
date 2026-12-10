@@ -5055,6 +5055,32 @@ def _open_table_for(browser, username, password, site_url, category, tile_text,
     # _open_via_provider_lobby.
     # Skipped on the direct route, which already landed on the real table.
     if game.via_provider_lobby and prof.casino_launch_mode != "direct_game_url":
+        # Wait for the ENTRY table to go live before trying to leave it.
+        # _open_via_provider_lobby() clicks the entry game's LOBBY button, and
+        # that click is simply IGNORED while the Evolution client is still
+        # loading -- find_game_frame() returns as soon as the frame has enough
+        # DOM nodes, which can still be the loading screen, and the button
+        # renders before the client can act on it. The button-visible poll in
+        # there was meant to cover that and does not.
+        #
+        # Measured on starexch555 2026-12-10, the only variable: clicking as
+        # soon as the button turned visible failed every time ("Evolution's
+        # lobby frame never appeared" -- 3 clicks x 12s), while waiting for
+        # the entry table to report live first opened the lobby 3.6s after a
+        # SINGLE click. The sites where this hop already worked
+        # (cricmatch/khelofun/playcric) were winning a race, not avoiding it.
+        #
+        # BACCARAT, not `game`: the door in is a baccarat table on every
+        # profile that sets via_provider_lobby, and `game`'s ready-role
+        # (SM_Up, red) belongs to the table we have not reached yet.
+        #
+        # Deliberately NOT fatal. If the entry table never reports live we
+        # fall through to the hop anyway, which has its own click retries, so
+        # the worst case here is exactly the old behaviour one wait later.
+        progress(f"📡 Waiting for the entry table to settle{tag}…")
+        if not wait_for_live_table(frame, game_page, game=BACCARAT):
+            progress(f"⚠️ the entry table never reported live{tag}; trying the "
+                     f"lobby hop anyway")
         progress(f"🔎 Switching to {game.lobby_tile} via Evolution's lobby{tag}…")
         try:
             frame = _open_via_provider_lobby(game_page, frame, game)

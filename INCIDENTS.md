@@ -26,6 +26,47 @@ Template:
 
 ---
 
+## 2026-12-10 — starexch Stock Market: "Evolution's lobby frame never appeared"
+- **Seen as:** `RuntimeError: Evolution's lobby frame never appeared (for
+  <account>)` from `verify_stockmarket.py` on starexch555 — after a clean
+  login, a clean Live Casino lobby and Baccarat A opening normally.
+- **Cause:** **our code, and it was a race every other site has been winning.**
+  `_open_table_for()` does the provider-lobby hop *before*
+  `wait_for_live_table()`, so `_open_via_provider_lobby()` clicks the entry
+  game's LOBBY button on a frame that `find_game_frame()` accepted for having
+  enough DOM nodes — which can still be the loading screen. The button renders
+  before the Evolution client can act on it, so the click is simply ignored:
+  three clicks × 12s all found no lobby. Nothing site-side, nothing to do with
+  the proxy or the account.
+- **Measured, with the settle as the only variable** (`probe_provider_lobby.py`,
+  read-only, no bets): clicking as soon as the button turned visible failed
+  every time, while waiting for the ENTRY table to report live first opened
+  the lobby **3.6s after a single click**. The lobby's own markers ("For You" /
+  "Top Games" / "Game Shows") are present on starexch, so
+  `_find_provider_lobby_frame()` was never the problem — that was the first
+  suspicion and it was wrong.
+- **Seen before?** no. cricmatch/khelofun/playcric have run this hop for
+  months; they were winning the race, not avoiding it.
+- **Money:** none — read-only throughout, no bet placed.
+- **Fix:** `main.py` now waits for the entry table to go live before the hop
+  (`wait_for_live_table(..., game=BACCARAT)` — the door in is a baccarat table
+  on every `via_provider_lobby` profile). **Deliberately non-fatal**: if the
+  entry table never reports live it falls through to the hop anyway, which has
+  its own click retries, so the worst case is the old behaviour one wait later.
+  The VPS copy was patched in place (its own diverged file — backup
+  `main.py.bak-lobbyhop`).
+- **If it comes back:** run
+  `probe_provider_lobby.py <user> <pass> --url <site> --proxy <p> --settle none`
+  and compare with `--settle live`. It dumps every frame's URL, inputs and
+  visible texts after the LOBBY click, so a changed category-tab set (the
+  markers `_find_provider_lobby_frame()` matches) shows up immediately.
+- **Unrelated flakiness seen in the same session, worth knowing:** `could not
+  open the 'Baccarat A' table for <account>` came and went on starexch across
+  accounts and IPs, and one account answered `Login did not complete (session
+  never became authenticated -- credentials rejected or the login was
+  throttled)`. Both are the documented per-account / per-exit-IP throttles, not
+  this bug — retry on another account and another address before debugging.
+
 ## 2026-12-09 — every game bot now rotates its exit IP per /run; /export can filter by day and by link
 - **Seen as:** operator: "Rotating on all game bot baccarat and stock market"
   and "Filter Export is exporting all details, it should export day wise or
