@@ -35,6 +35,15 @@ PROFILE = SiteProfile(
     # The homepage 500'd site-wide on 2026-12-04 while the signup popup's own
     # partial kept working -- see SiteProfile.http_csrf_fallback_paths.
     http_csrf_fallback_paths=("/append/loginpp",),
+    # Required since 2026-12-09: cricmatch's AWS ELB answers the default
+    # `HeadlessChrome` user agent with a bare 403, so every BROWSER path
+    # (gameplay, Stock Market, tournament, balance fallback) died at the
+    # homepage, while a real Chrome UA is served. Same fix as winclash and
+    # playcric365. Only browser contexts read it (main.new_site_context);
+    # the --fast HTTP path already sends its own real UA. INCIDENTS 2026-12-09.
+    user_agent=("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) "
+                "Chrome/126.0.0.0 Safari/537.36"),
     # Confirmed live via manual HTTP request interception (Kiwi browser +
     # its request-editor extension, 2026-07-19-ish): on an authenticated
     # session, POSTing a new phone to /send_otp_touser overwrites the

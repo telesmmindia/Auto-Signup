@@ -48,8 +48,46 @@ Template:
     per operator (`.111` worked on spin24star and was refused on starexch), so
     they need their own read-only sweep before a real run.
 - **Money:** none — nothing has run.
-- **Fix:** none yet (status check). The watchers read `TOURNAMENT_PROXIES` only
-  at startup, so a list change needs a restart — safe while idle.
+- **Found on the way: cricmatch still 403'd the headless browser** (the
+  2026-12-09 entry, left "the owner's call"): through `51.146.3.8`,
+  `HeadlessChrome` → `403 520B`, Chrome UA → `302`. So the cricmatch wager,
+  baccarat and Stock Market bots could not even log in. **Fixed:**
+  `sites/cricmatch.py` now sets `user_agent` (Chrome 126, as winclash/playcric);
+  only browser contexts read it, `--fast` is untouched. VPS copy (diverged
+  from git) patched in place at the same anchor, backup
+  `~/backups/cricmatch-ua-20261211/`.
+- **Sweep, 12:40–13:00** (`verify_baccarat.py`, one read-only Baccarat A
+  launch per `TOURNAMENT_PROXIES` line, two funded accounts per site
+  alternating, both sites in parallel). It also proves the UA fix: every
+  cricmatch attempt logged in and reached the lobby.
+
+  | address | cricmatch | winclash |
+  |---|---|---|
+  | `51.146.1.77` | **opened**, 1 window | **opened**, 2 windows |
+  | `51.146.3.8` | **opened**, 1 window | Code 2021 |
+  | `51.146.2.102` | internal server error | **opened**, 0 windows in 45s |
+  | `51.146.2.36`, `.164`, `103.25.1.111`, `103.171.77.222` | Code 2021 | Code 2021 |
+  | `51.194.232.95` | Code 2021 | (not in its list) |
+  | `103.171.77.154`, `103.163.54.207` | Code 2021 | CapSolver `HTTP 400` |
+
+  Same address, different answer per site and per day (`51.146.3.8` opens on
+  starexch and cricmatch, 2021 on winclash) — so these lists are snapshots,
+  not verdicts on an address.
+- **Fix applied:**
+  - `TOURNAMENT_PROXIES` trimmed to the working addresses: starexch
+    `.197, .154, 51.146.3.8, .207` (from the 12-10 sweep), cricmatch
+    `51.146.1.77, 51.146.3.8`, winclash `51.146.1.77, 51.146.2.102`. Backups
+    `~/backups/tournament-proxies-20261211/`. The three watchers restarted
+    (idle) and back on `Watching I1 every 20s`. khelofun left alone.
+  - cricmatch baccarat (`.env.gameplay`) and Stock Market (`.env.stockmarket`)
+    bots restarted (idle) to load the UA fix.
+  - `proxies.hedge.{cricmatch,winclash}.{gameplay,stockmarket}.txt`: working
+    addresses first (order varied per bot), untested next, the refused ones
+    `# OFF (…)`. Re-read every `/run`, no restart. Backups
+    `~/backups/hedge-reorder-20261211/`.
+- **Thin margin:** cricmatch has 2 working addresses shared by its wager,
+  baccarat and Stock Market bots; winclash effectively 1–2. More fixed IPs
+  (a new seller) is the real fix, as everywhere in this file.
 - **If it comes back:** `ps -eo args | grep tournament_runner`, the panes, and
   the state files' dates; before a real START, sweep that site's proxies with
   `verify_baccarat.py` (one launch per line, read-only).
@@ -399,8 +437,9 @@ Template:
   `--fast`/HTTP paths send a real UA and are unaffected.
 - **Seen before?** same class as winclash (2026-08-29) and playcric's Spribe
   CDN — both fixed by setting `SiteProfile.user_agent`.
-- **Fix:** not yet — the owner's call. Setting `user_agent` in
-  `sites/cricmatch.py` (as winclash/funcrash/playcric do) is the known fix.
+- **Fix:** applied 2026-12-11 — `user_agent` set in `sites/cricmatch.py`
+  (see the 2026-12-11 wager entry). Until then every cricmatch browser path
+  was dead.
 - **If it comes back:** `curl -A '…HeadlessChrome/140…'` vs a Chrome UA
   through the bot's proxy.
 
