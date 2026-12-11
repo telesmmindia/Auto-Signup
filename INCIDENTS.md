@@ -26,6 +26,34 @@ Template:
 
 ---
 
+## 2026-12-11 — multi-ID wager (tournament) watchers: running, idle since September; khelofun cannot work, starexch's proxy list mostly refused
+- **Seen as:** operator: "is wager bots working?"
+- **State:** all four `tournament_runner.py --watch` processes are up (cricmatch,
+  khelofun, starexch, winclash; restarted 2026-12-09 ~22:37), each printing
+  `Watching I1 every 20s … type START in I1 to play for real.` The
+  `(could not read I1: APIError: [500]/[503] … / RemoteDisconnected)` lines are
+  Google Sheets hiccups; the poll carries on. The newest
+  `tournament_state.*.json` is from 2026-09-15 — **no tournament has been
+  started since mid-September.**
+- **If someone types START today:**
+  - **khelofun: cannot work.** `https://khelofun.com/` still answers
+    `403 cf-mitigated: challenge` (Cloudflare) direct and through a proxy, as
+    on 2026-12-08, so no seat can log in. (No khelofun signup has been
+    attempted since 2026-11-22 either, so nothing else is suffering from it.)
+  - **starexch: 7 of its 10 `TOURNAMENT_PROXIES` are refused by Evolution**
+    per the 2026-12-10 sweep (only `51.146.3.8`, `103.171.77.154`,
+    `103.163.54.207` opened the game; `103.204.22.197`, which also did, is not
+    in the list). Seats would burn their 3 attempts on refused addresses.
+  - **cricmatch, winclash: unknown.** Same 10 addresses, but the refusal is
+    per operator (`.111` worked on spin24star and was refused on starexch), so
+    they need their own read-only sweep before a real run.
+- **Money:** none — nothing has run.
+- **Fix:** none yet (status check). The watchers read `TOURNAMENT_PROXIES` only
+  at startup, so a list change needs a restart — safe while idle.
+- **If it comes back:** `ps -eo args | grep tournament_runner`, the panes, and
+  the state files' dates; before a real START, sweep that site's proxies with
+  `verify_baccarat.py` (one launch per line, read-only).
+
 ## 2026-12-10 — starexch signup bot: "not replying" = it was not running since 2026-12-09 ~21:49
 - **Seen as:** operator: "startexch singup bot is not replying".
 - **Cause:** **the bot was down, and so was its tmux window** ("starexch
