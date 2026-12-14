@@ -420,7 +420,22 @@ def _esc(s):
 
 
 async def reply(update, text):
-    await update.message.reply_text(text, parse_mode=ParseMode.HTML)
+    # Telegram caps a message at 4096 chars; split on line boundaries so a
+    # long listing (e.g. hundreds of accounts) is sent as several messages
+    # instead of silently failing.
+    limit = 4000
+    if len(text) <= limit:
+        await update.message.reply_text(text, parse_mode=ParseMode.HTML)
+        return
+    chunk = ""
+    for line in text.split("\n"):
+        if chunk and len(chunk) + len(line) + 1 > limit:
+            await update.message.reply_text(chunk, parse_mode=ParseMode.HTML)
+            chunk = line
+        else:
+            chunk = (chunk + "\n" + line) if chunk else line
+    if chunk:
+        await update.message.reply_text(chunk, parse_mode=ParseMode.HTML)
 
 
 # --------------------------------------------------------------------------- #
@@ -485,12 +500,34 @@ async def cmd_accounts(update, context):
     if not rows:
         await reply(update, "No accounts yet. Use /addaccount to log one in.")
         return
-    lines = ["<b>Your accounts</b>"]
-    for r in rows:
-        mark = " ✅ <i>active</i>" if r["active"] else ""
+    total = len(rows)
+    connected = sum(
+        1 for c in CLIENTS.values() if c is not None and c.is_connected()
+    )
+    active = next((r for r in rows if r["active"]), None)
+    lines = [
+        "<b>Accounts</b>",
+        f"total logged in: <b>{total}</b>",
+        f"connected now: <b>{connected}/{total}</b>",
+    ]
+    if not _initial_connect_done:
+        lines.append("<i>(still connecting the rest in the background…)</i>")
+    if active:
+        lines.append(
+            f"active: <code>{active['id']}</code> · "
+            f"{_esc(active['label'] or active['phone'] or '')}"
+        )
+    lines.append("")
+    SHOW = 25
+    for r in rows[:SHOW]:
+        mark = " ✅" if r["active"] else ""
+        c = CLIENTS.get(r["id"])
+        dot = "🟢" if (c is not None and c.is_connected()) else "⚪"
         label = _esc(r["label"] or r["phone"] or "account")
-        lines.append(f"<code>{r['id']}</code> · {label} · {_esc(r['phone'] or '')}{mark}")
-    lines.append("\nUse /select &lt;n&gt; to switch the active account.")
+        lines.append(f"{dot} <code>{r['id']}</code> · {label}{mark}")
+    if total > SHOW:
+        lines.append(f"\n…and {total - SHOW} more (🟢 = connected).")
+    lines.append("Use /select &lt;n&gt; to switch the active account.")
     await reply(update, "\n".join(lines))
 
 
