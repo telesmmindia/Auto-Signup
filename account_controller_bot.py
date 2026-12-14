@@ -954,50 +954,129 @@ async def _react_with(client, peer, msg_id, emoji):
 
 @require_master
 async def cmd_view(update, context):
+    if not context.args:
+        await reply(
+            update,
+            "Usage: /view &lt;post link&gt; [count]\n"
+            "• no count → 1 view from the active account\n"
+            "• count → that many accounts each add a view (e.g. /view &lt;link&gt; 500)\n"
+            "• /viewall &lt;link&gt; → every logged-in account",
+        )
+        return
+    try:
+        peer, msg_id = parse_post_link(context.args[0])
+    except Exception as e:
+        await reply(update, f"Bad link: {_esc(e)}")
+        return
+
+    count = None
+    if len(context.args) >= 2 and context.args[1].isdigit():
+        count = int(context.args[1])
+
+    # Count given -> fan the view out over that many accounts.
+    if count and count > 1:
+        rows = _accounts_connected_first(count)
+        if len(rows) < count:
+            await reply(
+                update,
+                f"Only {len(rows)} account(s) logged in; adding views from those.",
+            )
+
+        async def per(client):
+            ent = await client.get_entity(peer)
+            await _view_with(client, ent, msg_id)
+
+        await _fan_out(update, "view", per, rows=rows)
+        return
+
+    # No count -> single active account.
     acc = active_account()
     if not acc:
         await reply(update, "No active account.")
         return
-    if not context.args:
-        await reply(update, "Usage: /view &lt;post link&gt;")
-        return
     try:
-        peer, msg_id = parse_post_link(context.args[0])
         async with account_client(acc) as client:
             ent = await client.get_entity(peer)
             await _view_with(client, ent, msg_id)
     except Exception as e:
         await reply(update, f"View failed: {_esc(e)}")
         return
-    await reply(update, "✅ View added.")
+    await reply(
+        update,
+        "✅ View added (1 account). Add a number to use more, "
+        "e.g. <code>/view &lt;link&gt; 500</code>.",
+    )
 
 
 @require_master
 async def cmd_react(update, context):
-    acc = active_account()
-    if not acc:
-        await reply(update, "No active account.")
-        return
     if len(context.args) < 2:
-        await reply(update, "Usage: /react &lt;post link&gt; &lt;emoji&gt;")
+        await reply(
+            update,
+            "Usage: /react &lt;post link&gt; &lt;emoji&gt; [count]\n"
+            "• no count → active account only\n"
+            "• count → that many accounts each react (e.g. /react &lt;link&gt; 👍 500)",
+        )
         return
     link, emoji = context.args[0], context.args[1]
     try:
         peer, msg_id = parse_post_link(link)
+    except Exception as e:
+        await reply(update, f"Bad link: {_esc(e)}")
+        return
+
+    count = None
+    if len(context.args) >= 3 and context.args[2].isdigit():
+        count = int(context.args[2])
+
+    if count and count > 1:
+        rows = _accounts_connected_first(count)
+        if len(rows) < count:
+            await reply(
+                update,
+                f"Only {len(rows)} account(s) logged in; reacting from those.",
+            )
+
+        async def per(client):
+            ent = await client.get_entity(peer)
+            await _react_with(client, ent, msg_id, emoji)
+
+        await _fan_out(update, f"react {emoji}", per, rows=rows)
+        return
+
+    acc = active_account()
+    if not acc:
+        await reply(update, "No active account.")
+        return
+    try:
         async with account_client(acc) as client:
             ent = await client.get_entity(peer)
             await _react_with(client, ent, msg_id, emoji)
     except Exception as e:
         await reply(update, f"React failed: {_esc(e)}")
         return
-    await reply(update, f"✅ Reacted {emoji}.")
+    await reply(update, f"✅ Reacted {emoji} (1 account).")
 
 
-async def _fan_out(update, action_name, per_account):
-    """Run per_account(client) over EVERY stored account, BATCH_SIZE accounts
-    concurrently per batch, and report an ok/failed tally. per_account must be
-    an async fn taking a client."""
+def _accounts_connected_first(limit=None):
+    """All accounts, currently-connected ones first (so a capped request uses
+    live sessions before it has to dial cold ones), then by id."""
     rows = list_accounts()
+    conn_ids = {
+        r["id"]
+        for r in rows
+        if CLIENTS.get(r["id"]) is not None and CLIENTS[r["id"]].is_connected()
+    }
+    ordered = sorted(rows, key=lambda r: (0 if r["id"] in conn_ids else 1, r["id"]))
+    return ordered[:limit] if limit else ordered
+
+
+async def _fan_out(update, action_name, per_account, rows=None):
+    """Run per_account(client) over the given accounts (EVERY stored account by
+    default), BATCH_SIZE accounts concurrently per batch, and report an
+    ok/failed tally. per_account must be an async fn taking a client."""
+    if rows is None:
+        rows = list_accounts()
     if not rows:
         await reply(update, "No accounts logged in.")
         return
