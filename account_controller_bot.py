@@ -50,6 +50,7 @@ rule, not a bug here.)
 
 import asyncio
 import html
+import json
 import logging
 import os
 import sqlite3
@@ -127,6 +128,29 @@ CONNECT_BATCH_PAUSE_SECS = float(os.environ.get("CONTROLLER_CONNECT_BATCH_PAUSE"
 
 _master_raw = os.environ.get("MASTER_ADMIN_ID", "")
 MASTER_IDS = {int(x) for x in _master_raw.replace(",", " ").split() if x.strip().isdigit()}
+
+# Admins are added at RUNTIME by a master (/addadmin) and persisted here, so
+# they survive a restart. Only a master can change this list; an admin may use
+# every operational command but cannot manage admins or log accounts in/out.
+ADMINS_FILE = os.environ.get("CONTROLLER_ADMINS_FILE", "controller_admins.json").strip()
+
+
+def _load_admins():
+    try:
+        with open(ADMINS_FILE) as f:
+            return {int(x) for x in json.load(f)}
+    except Exception:
+        return set()
+
+
+def _save_admins(ids):
+    tmp = ADMINS_FILE + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(sorted(ids), f)
+    os.replace(tmp, ADMINS_FILE)
+
+
+ADMIN_IDS = _load_admins()
 
 logging.basicConfig(
     format="%(asctime)s | %(levelname)s | %(message)s",
@@ -394,13 +418,30 @@ def is_master(uid):
     return uid in MASTER_IDS
 
 
+def is_admin(uid):
+    # A master is always an admin too.
+    return uid in MASTER_IDS or uid in ADMIN_IDS
+
+
 def require_master(func):
     async def wrapper(update: Update, context: ContextTypes.DEFAULT_TYPE):
         uid = update.effective_user.id if update.effective_user else 0
         if not is_master(uid):
             await update.message.reply_text(
+                f"Only the master admin can do that. Your Telegram id is {uid}."
+            )
+            return
+        return await func(update, context)
+    return wrapper
+
+
+def require_admin(func):
+    async def wrapper(update: Update, context: ContextTypes.DEFAULT_TYPE):
+        uid = update.effective_user.id if update.effective_user else 0
+        if not is_admin(uid):
+            await update.message.reply_text(
                 f"Not authorized. Your Telegram id is {uid} -- "
-                f"add it to MASTER_ADMIN_ID to use this bot."
+                f"ask the master admin to add you."
             )
             return
         return await func(update, context)
@@ -467,21 +508,79 @@ HELP = """<b>Telegram Account Controller</b>
 /reactall &lt;post link&gt; &lt;emoji&gt; – react from every account
 /joinall &lt;link&gt; – join from every account
 
+<b>Admin management</b> (master only)
+/addadmin &lt;id&gt; – let a Telegram id use the bot
+/removeadmin &lt;id&gt; – revoke access
+/admins – list master + admins
+
 /cancel – abort the current step
 """
 
 
-@require_master
 async def cmd_start(update, context):
-    await reply(update, HELP)
+    uid = update.effective_user.id if update.effective_user else 0
+    if is_admin(uid):
+        await reply(update, HELP)
+    else:
+        await reply(
+            update,
+            "This is a private account-controller bot.\n"
+            f"Your Telegram id is <code>{uid}</code>.\n"
+            "Ask the master admin to grant you access.",
+        )
 
 
-@require_master
+@require_admin
 async def cmd_help(update, context):
     await reply(update, HELP)
 
 
+# --------------------------------------------------------------------------- #
+# Admin management (master only)
+# --------------------------------------------------------------------------- #
+
 @require_master
+async def cmd_addadmin(update, context):
+    if not context.args or not context.args[0].lstrip("-").isdigit():
+        await reply(update, "Usage: /addadmin &lt;telegram user id&gt;")
+        return
+    new_id = int(context.args[0])
+    if new_id in MASTER_IDS:
+        await reply(update, "That id is already the master admin.")
+        return
+    ADMIN_IDS.add(new_id)
+    _save_admins(ADMIN_IDS)
+    await reply(
+        update, f"✅ Added admin <code>{new_id}</code>. They can now use the bot."
+    )
+
+
+@require_master
+async def cmd_removeadmin(update, context):
+    if not context.args or not context.args[0].lstrip("-").isdigit():
+        await reply(update, "Usage: /removeadmin &lt;telegram user id&gt;")
+        return
+    rid = int(context.args[0])
+    if rid in ADMIN_IDS:
+        ADMIN_IDS.discard(rid)
+        _save_admins(ADMIN_IDS)
+        await reply(update, f"✅ Removed admin <code>{rid}</code>.")
+    else:
+        await reply(update, "That id is not an admin.")
+
+
+@require_master
+async def cmd_admins(update, context):
+    master = ", ".join(f"<code>{m}</code>" for m in sorted(MASTER_IDS))
+    lines = [f"<b>Master admin:</b> {master}", "", "<b>Admins:</b>"]
+    if ADMIN_IDS:
+        lines.extend(f"<code>{a}</code>" for a in sorted(ADMIN_IDS))
+    else:
+        lines.append("none yet — add with /addadmin &lt;id&gt;")
+    await reply(update, "\n".join(lines))
+
+
+@require_admin
 async def cmd_cancel(update, context):
     uid = update.effective_user.id
     st = pending.pop(uid, None)
@@ -494,7 +593,7 @@ async def cmd_cancel(update, context):
     await reply(update, "Cancelled." if st else "Nothing to cancel.")
 
 
-@require_master
+@require_admin
 async def cmd_accounts(update, context):
     rows = list_accounts()
     if not rows:
@@ -531,7 +630,7 @@ async def cmd_accounts(update, context):
     await reply(update, "\n".join(lines))
 
 
-@require_master
+@require_admin
 async def cmd_select(update, context):
     if not context.args or not context.args[0].isdigit():
         await reply(update, "Usage: /select &lt;account number&gt; (see /accounts)")
@@ -660,7 +759,7 @@ async def _login_finish(update, st):
 # /send flow  (target -> content, where content may be text or media)
 # --------------------------------------------------------------------------- #
 
-@require_master
+@require_admin
 async def cmd_send(update, context):
     if not active_account():
         await reply(update, "No active account. /addaccount first, or /select one.")
@@ -734,7 +833,7 @@ async def _send_content(update, context, st):
 # /forward flow
 # --------------------------------------------------------------------------- #
 
-@require_master
+@require_admin
 async def cmd_forward(update, context):
     if not active_account():
         await reply(update, "No active account. /addaccount first.")
@@ -776,7 +875,7 @@ async def _forward_step(update, st, text):
 # Profile actions
 # --------------------------------------------------------------------------- #
 
-@require_master
+@require_admin
 async def cmd_me(update, context):
     acc = active_account()
     if not acc:
@@ -799,7 +898,7 @@ async def cmd_me(update, context):
     )
 
 
-@require_master
+@require_admin
 async def cmd_setname(update, context):
     acc = active_account()
     if not acc:
@@ -819,7 +918,7 @@ async def cmd_setname(update, context):
     await reply(update, f"✅ Name set to <b>{_esc((first + ' ' + last).strip())}</b>.")
 
 
-@require_master
+@require_admin
 async def cmd_setbio(update, context):
     acc = active_account()
     if not acc:
@@ -838,7 +937,7 @@ async def cmd_setbio(update, context):
     await reply(update, "✅ Bio updated.")
 
 
-@require_master
+@require_admin
 async def cmd_setphoto(update, context):
     acc = active_account()
     if not acc:
@@ -894,7 +993,7 @@ async def _join_with(client, link):
     return "joined"
 
 
-@require_master
+@require_admin
 async def cmd_join(update, context):
     acc = active_account()
     if not acc:
@@ -913,7 +1012,7 @@ async def cmd_join(update, context):
     await reply(update, f"✅ {res.capitalize()}.")
 
 
-@require_master
+@require_admin
 async def cmd_leave(update, context):
     acc = active_account()
     if not acc:
@@ -952,7 +1051,7 @@ async def _react_with(client, peer, msg_id, emoji):
     )
 
 
-@require_master
+@require_admin
 async def cmd_view(update, context):
     if not context.args:
         await reply(
@@ -1008,7 +1107,7 @@ async def cmd_view(update, context):
     )
 
 
-@require_master
+@require_admin
 async def cmd_react(update, context):
     if len(context.args) < 2:
         await reply(
@@ -1114,7 +1213,7 @@ async def _fan_out(update, action_name, per_account, rows=None):
     await reply(update, "\n".join(msg))
 
 
-@require_master
+@require_admin
 async def cmd_viewall(update, context):
     if not context.args:
         await reply(update, "Usage: /viewall &lt;post link&gt;")
@@ -1132,7 +1231,7 @@ async def cmd_viewall(update, context):
     await _fan_out(update, "view", per)
 
 
-@require_master
+@require_admin
 async def cmd_reactall(update, context):
     if len(context.args) < 2:
         await reply(update, "Usage: /reactall &lt;post link&gt; &lt;emoji&gt;")
@@ -1151,7 +1250,7 @@ async def cmd_reactall(update, context):
     await _fan_out(update, f"react {emoji}", per)
 
 
-@require_master
+@require_admin
 async def cmd_joinall(update, context):
     if not context.args:
         await reply(update, "Usage: /joinall &lt;@username or invite link&gt;")
@@ -1168,7 +1267,7 @@ async def cmd_joinall(update, context):
 # Free-text router -- feeds the active conversation step
 # --------------------------------------------------------------------------- #
 
-@require_master
+@require_admin
 async def on_message(update, context):
     uid = update.effective_user.id
     st = pending.get(uid)
@@ -1218,6 +1317,9 @@ async def _post_init(app):
         BotCommand("viewall", "view from all accounts"),
         BotCommand("reactall", "react from all accounts"),
         BotCommand("joinall", "join from all accounts"),
+        BotCommand("addadmin", "grant access (master)"),
+        BotCommand("removeadmin", "revoke access (master)"),
+        BotCommand("admins", "list admins (master)"),
         BotCommand("cancel", "abort current step"),
         BotCommand("help", "show help"),
     ]
@@ -1260,6 +1362,9 @@ def main():
     app.add_handler(CommandHandler("start", cmd_start))
     app.add_handler(CommandHandler("help", cmd_help))
     app.add_handler(CommandHandler("cancel", cmd_cancel))
+    app.add_handler(CommandHandler("addadmin", cmd_addadmin))
+    app.add_handler(CommandHandler("removeadmin", cmd_removeadmin))
+    app.add_handler(CommandHandler("admins", cmd_admins))
     app.add_handler(CommandHandler("addaccount", cmd_addaccount))
     app.add_handler(CommandHandler("accounts", cmd_accounts))
     app.add_handler(CommandHandler("select", cmd_select))

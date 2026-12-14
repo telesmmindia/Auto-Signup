@@ -8,6 +8,8 @@ credentials.log
 accounts.db
 # account controller bot: holds Telethon StringSessions = full account access
 controller_accounts.db
+# account controller bot: runtime admin allowlist (per-deployment)
+controller_admins.json
 admins.json
 admins.*.json
 admin_phones.json
