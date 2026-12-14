@@ -26,6 +26,43 @@ Template:
 
 ---
 
+## 2026-12-14 — insta-auto: healthy proxy reported as dead, told the operator to renew it
+- **Seen as:** in chat `❌ Proxy not responding: HTTPSConnectionPool(host='api.ipify.org',
+  port=443): Read timed out. (read timeo` followed by
+  `Aborting - running without a proxy would get the account blocked instantly and
+  waste this identity. The proxy provider is refusing our credentials; renew it,
+  then send /new again.` Nothing in `insta_bot.log` — the pre-flight only wrote
+  to chat, which is why the failure left no trace.
+- **Cause:** **ours, not the proxy and not Instagram.** The proxy was fine:
+  12 test connections from the VPS minutes later gave **11 clean Indian
+  Jio/Airtel mobile exits** (`mobile:true proxy:false hosting:false`, ~0.8-1.7s)
+  and **1 timeout** — the documented proxy-cheap "~1 connection in 10" drop
+  (CLAUDE.md §1). The pre-flight made **one** `api.ipify.org` call with a 10s
+  timeout and no retry, so one unlucky connection aborted the whole signup.
+  The wording was also wrong: a read timeout is a DROPPED CONNECTION, not a
+  refusal — refused credentials answer an instant `407` — so it sent the
+  operator off to renew a working subscription. This check never touches
+  Instagram, so an Instagram outage cannot produce it.
+- **Seen before?** The 1-in-10 drop rate is long documented in CLAUDE.md §1
+  ("never call a syntax dead on one sample — retest 3×"); this is the first
+  time it was logged as taking down a signup.
+- **Fix:** VPS `~/insta-auto/bot.py` patched in place (backup
+  `bot.py.bak-20261214-proxyretry`): `PROXY_CHECK_ATTEMPTS=3` /
+  `PROXY_CHECK_RETRY_SECS=3`, each attempt now also written to the log, and the
+  failure message distinguishes a timeout ("send /new again; nothing needs
+  renewing") from a real refusal. ~1-in-10 becomes ~1-in-1000. Restarted by
+  killing only the bot's own python PID (230280 → 314775); the
+  `while true; do ./run.sh; done` wrapper brought it back. ⚠️ The Mac copy
+  `~/Desktop/insta-auto/tg-bot.py` is OLDER and diverged — never overwrite the
+  VPS copy with it.
+- **If it comes back:** check it is now 3 failures, not 1 — the log carries
+  `PROXY-CHECK: attempt N/3 failed`. Three in a row means the proxy really is
+  down: test it with
+  `curl -x <proxy> --max-time 20 https://api.ipify.org` a few times from the
+  VPS and check the exit with `ip-api.com/json/<ip>?fields=country,isp,mobile,proxy,hosting`.
+  Worldwide exits instead of Indian ones means the `_country-IN` suffix the bot
+  injects (bot.py ~line 310) stopped being honoured, which is a different fault.
+
 ## 2026-12-14 — insta-auto: new account suspended at the OTP step; captcha solved but never typed
 - **Seen as:** in chat `❓ Couldn't confirm success.` then
   `🔍 Solving image captcha (attempt 1/3)...`; in the log
