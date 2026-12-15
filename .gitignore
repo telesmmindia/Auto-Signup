@@ -10,6 +10,8 @@ accounts.db
 controller_accounts.db
 # account controller bot: runtime admin allowlist (per-deployment)
 controller_admins.json
+# account controller bot: engagement settings (per-deployment)
+controller_settings.json
 admins.json
 admins.*.json
 admin_phones.json

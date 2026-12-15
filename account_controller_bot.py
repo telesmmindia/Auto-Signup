@@ -53,6 +53,7 @@ import html
 import json
 import logging
 import os
+import random
 import sqlite3
 import sys
 import tempfile
@@ -79,7 +80,7 @@ from telegram.ext import (
     filters,
 )
 
-from telethon import TelegramClient
+from telethon import TelegramClient, events, utils
 from telethon.sessions import StringSession
 from telethon.errors import (
     SessionPasswordNeededError,
@@ -152,6 +153,61 @@ def _save_admins(ids):
 
 ADMIN_IDS = _load_admins()
 
+# --------------------------------------------------------------------------- #
+# Engagement settings -- the knobs for random views/reactions, speed variance,
+# the reaction emoji set, and the auto-on-new-post switches. Persisted to JSON
+# so they survive a restart and can be changed live from chat.
+#   view_min/max, react_min/max : ABSOLUTE random count ranges (how many
+#       accounts add a view / a reaction to a post each run).
+#   delay_min/max : SPEED VARIANCE -- random seconds slept between drip batches.
+#   react_emojis  : the pool each account randomly picks a reaction from.
+#   auto_view/auto_react : fire automatically on every new post in a watched
+#       channel (see /autowatch).
+# --------------------------------------------------------------------------- #
+SETTINGS_FILE = os.environ.get("CONTROLLER_SETTINGS_FILE", "controller_settings.json").strip()
+# Telegram's reaction set uses the bare heart (U+2764), not the ❤️ emoji
+# presentation (U+2764 U+FE0F) -- the latter is refused as an invalid reaction
+# on some channels, so use the form that actually lands.
+DEFAULT_EMOJIS = ["👍", "❤", "🔥", "🎉", "👏", "😁", "🥰"]
+DEFAULT_SETTINGS = {
+    "view_min": 100,
+    "view_max": 300,
+    "react_min": 30,
+    "react_max": 80,
+    "delay_min": 2.0,
+    "delay_max": 8.0,
+    "react_emojis": DEFAULT_EMOJIS,
+    "auto_view": True,
+    "auto_react": True,
+}
+
+
+def load_settings():
+    s = dict(DEFAULT_SETTINGS)
+    try:
+        with open(SETTINGS_FILE) as f:
+            s.update(json.load(f))
+    except Exception:
+        pass
+    if not s.get("react_emojis"):
+        s["react_emojis"] = list(DEFAULT_EMOJIS)
+    return s
+
+
+def save_settings(s):
+    tmp = SETTINGS_FILE + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(s, f, ensure_ascii=False)
+    os.replace(tmp, SETTINGS_FILE)
+
+
+def update_settings(**kw):
+    s = load_settings()
+    s.update(kw)
+    save_settings(s)
+    return s
+
+
 logging.basicConfig(
     format="%(asctime)s | %(levelname)s | %(message)s",
     level=logging.INFO,
@@ -183,6 +239,27 @@ def init_db():
                 session    TEXT NOT NULL,
                 active     INTEGER DEFAULT 0,
                 added_at   TEXT DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
+        # Migration: "frozen" accounts are kept logged in but excluded from
+        # every view/react/join fan-out (manual and auto). Added after the
+        # table shipped, so old DB files auto-ALTER here.
+        cols = {r["name"] for r in conn.execute("PRAGMA table_info(accounts)")}
+        if "frozen" not in cols:
+            conn.execute("ALTER TABLE accounts ADD COLUMN frozen INTEGER DEFAULT 0")
+        # Channels watched for auto-views/auto-reactions. chat_id is the marked
+        # peer id (-100...) that Telethon's NewMessage event reports, stored so
+        # a new post can be matched without a lookup.
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS autowatch (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                chat_key    TEXT,
+                chat_id     INTEGER UNIQUE,
+                title       TEXT,
+                notify_chat INTEGER,
+                added_at    TEXT DEFAULT CURRENT_TIMESTAMP
             )
             """
         )
@@ -235,6 +312,43 @@ def remove_account(acc_id):
                 conn.execute("UPDATE accounts SET active=1 WHERE id=?", (nxt["id"],))
 
 
+def set_frozen(ids, frozen):
+    """Freeze (exclude from fan-outs) or unfreeze the given account ids."""
+    val = 1 if frozen else 0
+    with _db() as conn:
+        conn.executemany(
+            "UPDATE accounts SET frozen=? WHERE id=?", [(val, i) for i in ids]
+        )
+
+
+def frozen_accounts():
+    with _db() as conn:
+        return conn.execute(
+            "SELECT * FROM accounts WHERE frozen=1 ORDER BY id"
+        ).fetchall()
+
+
+# ---- auto-watch (channels monitored for auto-views/reactions) -------------- #
+
+def add_watch(chat_key, chat_id, title, notify_chat):
+    with _db() as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO autowatch (chat_key, chat_id, title, notify_chat) "
+            "VALUES (?,?,?,?)",
+            (chat_key, chat_id, title, notify_chat),
+        )
+
+
+def list_watches():
+    with _db() as conn:
+        return conn.execute("SELECT * FROM autowatch ORDER BY id").fetchall()
+
+
+def remove_watch(chat_id):
+    with _db() as conn:
+        conn.execute("DELETE FROM autowatch WHERE chat_id=?", (chat_id,))
+
+
 # --------------------------------------------------------------------------- #
 # Telethon client helpers
 # --------------------------------------------------------------------------- #
@@ -277,6 +391,7 @@ async def ensure_client(acc_row):
             f"account '{acc_row['label']}' is no longer authorized "
             f"(logged out or session revoked) -- remove and re-add it"
         )
+    _attach_post_handler(client)
     return client
 
 
@@ -349,6 +464,71 @@ async def keepalive_loop():
             break
         except Exception as e:
             log.warning("keepalive loop error: %s", e)
+
+
+# --------------------------------------------------------------------------- #
+# Auto-engagement: watch channels and fire views/reactions on every new post.
+#
+# Every pooled client gets ONE NewMessage handler (added in ensure_client). A
+# broadcast channel only pushes updates to accounts that are MEMBERS, so the
+# first member-account to see a post triggers the run; _seen_posts dedupes so
+# the same post isn't engaged once per member. WATCHED_IDS is the fast-path
+# filter -- the handler returns instantly for any chat we don't watch.
+# --------------------------------------------------------------------------- #
+WATCHED_IDS = set()          # chat_id (-100...) of every watched channel
+WATCHES_BY_ID = {}           # chat_id -> watch row dict (title, notify_chat)
+_seen_posts = set()          # (chat_id, msg_id) already engaged, to dedupe
+# Set at startup so the background new-post handler can message chats.
+BOT = None
+
+
+def refresh_watches():
+    """Reload the watched-channel set from the DB into memory."""
+    global WATCHED_IDS, WATCHES_BY_ID
+    rows = list_watches()
+    WATCHES_BY_ID = {r["chat_id"]: dict(r) for r in rows}
+    WATCHED_IDS = set(WATCHES_BY_ID.keys())
+
+
+def _attach_post_handler(client):
+    """Register the new-post handler on a client exactly once."""
+    if getattr(client, "_ctrl_handler_added", False):
+        return
+    client.add_event_handler(_on_new_post, events.NewMessage())
+    client._ctrl_handler_added = True
+
+
+async def _on_new_post(event):
+    """Fires on any pooled account for every incoming message. We only act on
+    new posts in watched channels, deduped across the accounts that saw it."""
+    try:
+        cid = event.chat_id
+        if cid is None or cid not in WATCHED_IDS:
+            return
+        key = (cid, event.id)
+        if key in _seen_posts:
+            return
+        if len(_seen_posts) > 20000:
+            _seen_posts.clear()
+        _seen_posts.add(key)
+        s = load_settings()
+        if not (s["auto_view"] or s["auto_react"]):
+            return
+        watch = WATCHES_BY_ID.get(cid)
+        log.info("auto: new post in %s (%s/%s)", (watch or {}).get("title", cid), cid, event.id)
+        asyncio.create_task(
+            engage_post(
+                cid,
+                event.id,
+                do_view=s["auto_view"],
+                do_react=s["auto_react"],
+                notify_chat=(watch or {}).get("notify_chat"),
+                label=(watch or {}).get("title") or str(cid),
+                source="auto",
+            )
+        )
+    except Exception as e:
+        log.warning("auto new-post handler error: %s", e)
 
 
 # --------------------------------------------------------------------------- #
@@ -500,13 +680,31 @@ HELP = """<b>Telegram Account Controller</b>
 /setname &lt;first&gt; [last] – change the name
 /setbio &lt;text&gt; – change the bio/about
 /setphoto – change the profile photo (send a photo next)
-/view &lt;post link&gt; – add 1 view to a post
-/react &lt;post link&gt; &lt;emoji&gt; – react to a post
+/view &lt;post link&gt; – add 1 view (or a count, or <code>random</code>)
+/react &lt;post link&gt; &lt;emoji&gt; – react (emoji, count, or <code>random</code>)
 
 <b>Act on ALL accounts at once</b>
 /viewall &lt;post link&gt; – add a view from every account
 /reactall &lt;post link&gt; &lt;emoji&gt; – react from every account
 /joinall &lt;link&gt; – join from every account
+
+<b>Organic engagement</b>
+/boost &lt;post link&gt; – random views + random reactions, speed-varied
+/settings – show the knobs below
+/setviews &lt;min&gt; &lt;max&gt; – random views per run
+/setreacts &lt;min&gt; &lt;max&gt; – random reactions per run
+/setspeed &lt;min&gt; &lt;max&gt; – seconds between batches (speed variance)
+/setemojis 👍 ❤️ 🔥 … – the random-reaction emoji set
+
+<b>Auto on new posts</b>
+/autowatch add|remove|list &lt;channel&gt; – watch channels
+/autoview on|off – auto-view every new post
+/autoreact on|off – auto-react every new post
+
+<b>Freeze / active accounts</b>
+/freeze &lt;id&gt;|&lt;a&gt;-&lt;b&gt;|all – pull accounts out of the pool
+/unfreeze &lt;id&gt;|all – put them back
+/frozen – list frozen accounts
 
 <b>Admin management</b> (master only)
 /addadmin &lt;id&gt; – let a Telegram id use the bot
@@ -603,11 +801,13 @@ async def cmd_accounts(update, context):
     connected = sum(
         1 for c in CLIENTS.values() if c is not None and c.is_connected()
     )
+    frozen_n = sum(1 for r in rows if r["frozen"])
     active = next((r for r in rows if r["active"]), None)
     lines = [
         "<b>Accounts</b>",
         f"total logged in: <b>{total}</b>",
         f"connected now: <b>{connected}/{total}</b>",
+        f"usable pool: <b>{total - frozen_n}</b>" + (f" · ❄️ {frozen_n} frozen" if frozen_n else ""),
     ]
     if not _initial_connect_done:
         lines.append("<i>(still connecting the rest in the background…)</i>")
@@ -621,11 +821,11 @@ async def cmd_accounts(update, context):
     for r in rows[:SHOW]:
         mark = " ✅" if r["active"] else ""
         c = CLIENTS.get(r["id"])
-        dot = "🟢" if (c is not None and c.is_connected()) else "⚪"
+        dot = "❄️" if r["frozen"] else ("🟢" if (c is not None and c.is_connected()) else "⚪")
         label = _esc(r["label"] or r["phone"] or "account")
         lines.append(f"{dot} <code>{r['id']}</code> · {label}{mark}")
     if total > SHOW:
-        lines.append(f"\n…and {total - SHOW} more (🟢 = connected).")
+        lines.append(f"\n…and {total - SHOW} more (🟢 connected · ❄️ frozen).")
     lines.append("Use /select &lt;n&gt; to switch the active account.")
     await reply(update, "\n".join(lines))
 
@@ -747,6 +947,7 @@ async def _login_finish(update, st):
     acc_id = add_account(label, st["phone"], me.id, session_str)
     # Keep this freshly-authorized client live in the pool -- no reconnect needed.
     CLIENTS[acc_id] = client
+    _attach_post_handler(client)
     pending.pop(update.effective_user.id, None)
     await reply(
         update,
@@ -1051,14 +1252,140 @@ async def _react_with(client, peer, msg_id, emoji):
     )
 
 
+# --------------------------------------------------------------------------- #
+# Engagement engine -- random count, random reactions, speed-variance drip.
+# Shared by the manual /boost (and /view ... random, /react ... random) and by
+# the automatic on-new-post path. FROZEN accounts are never used.
+# --------------------------------------------------------------------------- #
+
+def _pool(include_frozen=False, limit=None):
+    """Usable accounts: non-frozen by default, connected ones first, then by id."""
+    rows = [r for r in list_accounts() if include_frozen or not r["frozen"]]
+    conn_ids = {
+        r["id"]
+        for r in rows
+        if CLIENTS.get(r["id"]) is not None and CLIENTS[r["id"]].is_connected()
+    }
+    ordered = sorted(rows, key=lambda r: (0 if r["id"] in conn_ids else 1, r["id"]))
+    return ordered[:limit] if limit else ordered
+
+
+async def _notify(update, notify_chat, text):
+    """Report to the operator (manual run) or the watch's chat (auto run)."""
+    if update is not None:
+        await reply(update, text)
+        return
+    if notify_chat and BOT is not None:
+        try:
+            await BOT.send_message(notify_chat, text, parse_mode=ParseMode.HTML)
+            return
+        except Exception as e:
+            log.warning("could not notify %s: %s", notify_chat, e)
+    log.info("engage: %s", text.replace("<b>", "").replace("</b>", ""))
+
+
+async def _run_job(peer, msg_id, job):
+    r = job["row"]
+    try:
+        client = await ensure_client(r)
+        ent = await client.get_entity(peer)
+        if job["view"]:
+            await _view_with(client, ent, msg_id)
+        if job["react"]:
+            await _react_with(client, ent, msg_id, job["react"])
+        return (True, r["label"], None)
+    except FloodWaitError as e:
+        return (False, _esc(r["label"]), f"flood wait {e.seconds}s")
+    except Exception as e:
+        return (False, _esc(r["label"]), str(e))
+
+
+async def _drip(peer, msg_id, joblist, delay_min, delay_max):
+    """Run the jobs BATCH_SIZE at a time, sleeping a RANDOM delay_min..delay_max
+    seconds between batches (the speed variance)."""
+    ok, fails = 0, []
+    for i in range(0, len(joblist), BATCH_SIZE):
+        batch = joblist[i : i + BATCH_SIZE]
+        results = await asyncio.gather(*(_run_job(peer, msg_id, j) for j in batch))
+        for success, label, err in results:
+            if success:
+                ok += 1
+            else:
+                fails.append(f"{label}: {_esc(err)}")
+        if i + BATCH_SIZE < len(joblist):
+            await asyncio.sleep(random.uniform(delay_min, delay_max))
+    return ok, fails
+
+
+async def engage_post(peer, msg_id, *, do_view, do_react, update=None,
+                      notify_chat=None, label="", source="manual"):
+    """Add a RANDOM number of views and/or reactions to one post, from a random
+    subset of the non-frozen pool, dripped out with speed variance. Each
+    reacting account picks a random emoji from the configured set."""
+    s = load_settings()
+    pool = _pool()
+    if not pool:
+        await _notify(update, notify_chat, "No usable accounts (all frozen or none logged in).")
+        return
+
+    def rand_count(lo, hi):
+        lo = max(0, int(lo))
+        hi = max(lo, int(hi))
+        return min(random.randint(lo, hi), len(pool))
+
+    jobs = {}
+    n_view = n_react = 0
+    if do_view:
+        n_view = rand_count(s["view_min"], s["view_max"])
+        for r in random.sample(pool, n_view):
+            jobs.setdefault(r["id"], {"row": r, "view": False, "react": None})["view"] = True
+    if do_react:
+        emojis = s["react_emojis"] or DEFAULT_EMOJIS
+        n_react = rand_count(s["react_min"], s["react_max"])
+        for r in random.sample(pool, n_react):
+            jobs.setdefault(r["id"], {"row": r, "view": False, "react": None})["react"] = random.choice(emojis)
+
+    joblist = list(jobs.values())
+    if not joblist:
+        await _notify(update, notify_chat, "Nothing to do — view/react counts are 0.")
+        return
+    random.shuffle(joblist)
+
+    tag = _esc(label) if label else "post"
+    if source == "auto":
+        await _notify(
+            update, notify_chat,
+            f"🤖 New post in <b>{tag}</b> — adding ~{n_view} views"
+            + (f" + ~{n_react} reactions" if do_react else "") + ", dripping…",
+        )
+    else:
+        await _notify(
+            update, notify_chat,
+            f"⚡ Boosting <b>{tag}</b>: {n_view} views"
+            + (f" + {n_react} reactions" if do_react else "")
+            + f" across {len(joblist)} account(s), "
+            + f"{s['delay_min']:g}–{s['delay_max']:g}s between batches…",
+        )
+
+    ok, fails = await _drip(peer, msg_id, joblist, s["delay_min"], s["delay_max"])
+
+    done = [f"✅ <b>{tag}</b>: {ok}/{len(joblist)} landed ({n_view} views"
+            + (f", {n_react} reactions" if do_react else "") + ")."]
+    if fails:
+        done.append(f"<b>{len(fails)} failed</b> (first few):")
+        done.extend(fails[:10])
+    await _notify(update, notify_chat, "\n".join(done))
+
+
 @require_admin
 async def cmd_view(update, context):
     if not context.args:
         await reply(
             update,
-            "Usage: /view &lt;post link&gt; [count]\n"
+            "Usage: /view &lt;post link&gt; [count | random]\n"
             "• no count → 1 view from the active account\n"
             "• count → that many accounts each add a view (e.g. /view &lt;link&gt; 500)\n"
+            "• random → a random number of views with speed variance (see /settings)\n"
             "• /viewall &lt;link&gt; → every logged-in account",
         )
         return
@@ -1066,6 +1393,12 @@ async def cmd_view(update, context):
         peer, msg_id = parse_post_link(context.args[0])
     except Exception as e:
         await reply(update, f"Bad link: {_esc(e)}")
+        return
+
+    # random -> engagement engine (random count + speed variance).
+    if len(context.args) >= 2 and context.args[1].lower() == "random":
+        await engage_post(peer, msg_id, do_view=True, do_react=False,
+                          update=update, label=context.args[0])
         return
 
     count = None
@@ -1112,9 +1445,10 @@ async def cmd_react(update, context):
     if len(context.args) < 2:
         await reply(
             update,
-            "Usage: /react &lt;post link&gt; &lt;emoji&gt; [count]\n"
+            "Usage: /react &lt;post link&gt; &lt;emoji | random&gt; [count]\n"
             "• no count → active account only\n"
-            "• count → that many accounts each react (e.g. /react &lt;link&gt; 👍 500)",
+            "• count → that many accounts each react (e.g. /react &lt;link&gt; 👍 500)\n"
+            "• random → random count, each account a random emoji (see /settings)",
         )
         return
     link, emoji = context.args[0], context.args[1]
@@ -1122,6 +1456,12 @@ async def cmd_react(update, context):
         peer, msg_id = parse_post_link(link)
     except Exception as e:
         await reply(update, f"Bad link: {_esc(e)}")
+        return
+
+    # random -> engagement engine (random count + random emoji per account).
+    if emoji.lower() == "random":
+        await engage_post(peer, msg_id, do_view=False, do_react=True,
+                          update=update, label=link)
         return
 
     count = None
@@ -1158,26 +1498,19 @@ async def cmd_react(update, context):
 
 
 def _accounts_connected_first(limit=None):
-    """All accounts, currently-connected ones first (so a capped request uses
-    live sessions before it has to dial cold ones), then by id."""
-    rows = list_accounts()
-    conn_ids = {
-        r["id"]
-        for r in rows
-        if CLIENTS.get(r["id"]) is not None and CLIENTS[r["id"]].is_connected()
-    }
-    ordered = sorted(rows, key=lambda r: (0 if r["id"] in conn_ids else 1, r["id"]))
-    return ordered[:limit] if limit else ordered
+    """Non-frozen accounts, currently-connected ones first (so a capped request
+    uses live sessions before it has to dial cold ones), then by id."""
+    return _pool(limit=limit)
 
 
 async def _fan_out(update, action_name, per_account, rows=None):
-    """Run per_account(client) over the given accounts (EVERY stored account by
-    default), BATCH_SIZE accounts concurrently per batch, and report an
-    ok/failed tally. per_account must be an async fn taking a client."""
+    """Run per_account(client) over the given accounts (every NON-FROZEN stored
+    account by default), BATCH_SIZE accounts concurrently per batch, and report
+    an ok/failed tally. per_account must be an async fn taking a client."""
     if rows is None:
-        rows = list_accounts()
+        rows = _pool()
     if not rows:
-        await reply(update, "No accounts logged in.")
+        await reply(update, "No usable accounts (all frozen or none logged in).")
         return
     await reply(
         update,
@@ -1264,6 +1597,328 @@ async def cmd_joinall(update, context):
 
 
 # --------------------------------------------------------------------------- #
+# /boost -- the manual combo: random views + random reactions, speed-varied.
+# --------------------------------------------------------------------------- #
+
+@require_admin
+async def cmd_boost(update, context):
+    if not context.args:
+        await reply(
+            update,
+            "Usage: /boost &lt;post link&gt;\n"
+            "Adds a RANDOM number of views + RANDOM reactions from the pool, "
+            "dripped out with speed variance. Tune it all with /settings.",
+        )
+        return
+    try:
+        peer, msg_id = parse_post_link(context.args[0])
+    except Exception as e:
+        await reply(update, f"Bad link: {_esc(e)}")
+        return
+    await engage_post(peer, msg_id, do_view=True, do_react=True,
+                      update=update, label=context.args[0])
+
+
+# --------------------------------------------------------------------------- #
+# Freeze / unfreeze accounts (exclude from / return to the pool)
+# --------------------------------------------------------------------------- #
+
+def _parse_ids(args):
+    """Parse '3', '3-9' (inclusive range), space-separated, into a set of ids."""
+    ids = set()
+    for a in args:
+        a = a.strip()
+        if "-" in a:
+            lo, hi = a.split("-", 1)
+            if lo.isdigit() and hi.isdigit():
+                ids.update(range(int(lo), int(hi) + 1))
+        elif a.isdigit():
+            ids.add(int(a))
+    return ids
+
+
+@require_admin
+async def cmd_freeze(update, context):
+    if not context.args:
+        await reply(
+            update,
+            "Usage: /freeze &lt;id&gt; [id ...] | &lt;a&gt;-&lt;b&gt; | all\n"
+            "Frozen accounts stay logged in but are SKIPPED by every "
+            "view/react/join (manual and auto).",
+        )
+        return
+    existing = {r["id"] for r in list_accounts()}
+    if context.args[0].lower() == "all":
+        ids = set(existing)
+    else:
+        ids = _parse_ids(context.args) & existing
+    if not ids:
+        await reply(update, "No valid account ids. See /accounts.")
+        return
+    set_frozen(ids, True)
+    await reply(
+        update,
+        f"❄️ Froze {len(ids)} account(s). Excluded from all views/reactions/joins "
+        f"until /unfreeze. {len(existing) - len(frozen_accounts())} left in the pool.",
+    )
+
+
+@require_admin
+async def cmd_unfreeze(update, context):
+    if not context.args:
+        await reply(update, "Usage: /unfreeze &lt;id&gt; [id ...] | &lt;a&gt;-&lt;b&gt; | all")
+        return
+    if context.args[0].lower() == "all":
+        ids = {r["id"] for r in frozen_accounts()}
+    else:
+        ids = _parse_ids(context.args) & {r["id"] for r in list_accounts()}
+    if not ids:
+        await reply(update, "No matching accounts to unfreeze.")
+        return
+    set_frozen(ids, False)
+    await reply(update, f"✅ Unfroze {len(ids)} account(s) — back in the pool.")
+
+
+@require_admin
+async def cmd_frozen(update, context):
+    rows = frozen_accounts()
+    if not rows:
+        await reply(update, "No frozen accounts — the whole roster is in the pool.")
+        return
+    lines = [f"<b>Frozen accounts ({len(rows)})</b> — skipped by every fan-out:"]
+    for r in rows[:50]:
+        lines.append(f"❄️ <code>{r['id']}</code> · {_esc(r['label'] or r['phone'] or '')}")
+    if len(rows) > 50:
+        lines.append(f"…and {len(rows) - 50} more.")
+    lines.append("\n/unfreeze &lt;id&gt; | all to restore.")
+    await reply(update, "\n".join(lines))
+
+
+# --------------------------------------------------------------------------- #
+# Engagement settings commands
+# --------------------------------------------------------------------------- #
+
+def _two_nums(args, cast):
+    if len(args) < 2:
+        return None
+    try:
+        a, b = cast(args[0]), cast(args[1])
+    except Exception:
+        return None
+    if a > b:
+        a, b = b, a
+    return a, b
+
+
+def _onoff(args):
+    if not args:
+        return None
+    v = args[0].lower()
+    if v in ("on", "1", "yes", "true", "enable"):
+        return True
+    if v in ("off", "0", "no", "false", "disable"):
+        return False
+    return None
+
+
+@require_admin
+async def cmd_settings(update, context):
+    s = load_settings()
+    pool_n = len(_pool())
+    frozen_n = len(frozen_accounts())
+    await reply(
+        update,
+        "<b>Engagement settings</b>\n"
+        f"Views per run: <b>{s['view_min']}–{s['view_max']}</b>  (/setviews min max)\n"
+        f"Reactions per run: <b>{s['react_min']}–{s['react_max']}</b>  (/setreacts min max)\n"
+        f"Speed variance: <b>{s['delay_min']:g}–{s['delay_max']:g}s</b> between batches of "
+        f"{BATCH_SIZE}  (/setspeed min max)\n"
+        f"Reaction emojis: {' '.join(s['react_emojis'])}  (/setemojis …)\n"
+        f"Auto-view on new posts: <b>{'ON' if s['auto_view'] else 'OFF'}</b>  (/autoview on|off)\n"
+        f"Auto-react on new posts: <b>{'ON' if s['auto_react'] else 'OFF'}</b>  (/autoreact on|off)\n"
+        f"\nPool: <b>{pool_n}</b> usable, {frozen_n} frozen. Watched channels: "
+        f"{len(list_watches())} (/autowatch).",
+    )
+
+
+@require_admin
+async def cmd_setviews(update, context):
+    v = _two_nums(context.args, int)
+    if v is None or v[0] < 0:
+        await reply(update, "Usage: /setviews &lt;min&gt; &lt;max&gt;  (e.g. /setviews 100 300)")
+        return
+    update_settings(view_min=v[0], view_max=v[1])
+    await reply(update, f"✅ Views per run → {v[0]}–{v[1]} accounts.")
+
+
+@require_admin
+async def cmd_setreacts(update, context):
+    v = _two_nums(context.args, int)
+    if v is None or v[0] < 0:
+        await reply(update, "Usage: /setreacts &lt;min&gt; &lt;max&gt;  (e.g. /setreacts 30 80)")
+        return
+    update_settings(react_min=v[0], react_max=v[1])
+    await reply(update, f"✅ Reactions per run → {v[0]}–{v[1]} accounts.")
+
+
+@require_admin
+async def cmd_setspeed(update, context):
+    v = _two_nums(context.args, float)
+    if v is None or v[0] < 0:
+        await reply(
+            update,
+            "Usage: /setspeed &lt;min&gt; &lt;max&gt; seconds between batches "
+            "(e.g. /setspeed 2 8). Higher = more spread out / organic.",
+        )
+        return
+    update_settings(delay_min=v[0], delay_max=v[1])
+    await reply(update, f"✅ Speed variance → {v[0]:g}–{v[1]:g}s between batches.")
+
+
+@require_admin
+async def cmd_setemojis(update, context):
+    if not context.args:
+        s = load_settings()
+        await reply(
+            update,
+            f"Current reaction set: {' '.join(s['react_emojis'])}\n"
+            "Usage: /setemojis 👍 ❤️ 🔥 😁  (separate each with a SPACE)\n"
+            "/setemojis default to reset.",
+        )
+        return
+    if context.args[0].lower() == "default":
+        update_settings(react_emojis=list(DEFAULT_EMOJIS))
+        await reply(update, f"✅ Reset reaction set to {' '.join(DEFAULT_EMOJIS)}.")
+        return
+    emojis = [a for a in context.args if a.strip()]
+    update_settings(react_emojis=emojis)
+    await reply(update, f"✅ Reaction set → {' '.join(emojis)}")
+
+
+@require_admin
+async def cmd_autoview(update, context):
+    v = _onoff(context.args)
+    if v is None:
+        s = load_settings()
+        await reply(update, f"Auto-view is <b>{'ON' if s['auto_view'] else 'OFF'}</b>. Usage: /autoview on|off")
+        return
+    update_settings(auto_view=v)
+    await reply(update, f"✅ Auto-view on new posts: <b>{'ON' if v else 'OFF'}</b>.")
+
+
+@require_admin
+async def cmd_autoreact(update, context):
+    v = _onoff(context.args)
+    if v is None:
+        s = load_settings()
+        await reply(update, f"Auto-react is <b>{'ON' if s['auto_react'] else 'OFF'}</b>. Usage: /autoreact on|off")
+        return
+    update_settings(auto_react=v)
+    await reply(update, f"✅ Auto-react on new posts: <b>{'ON' if v else 'OFF'}</b>.")
+
+
+# --------------------------------------------------------------------------- #
+# /autowatch -- channels monitored for auto-views/reactions on every new post
+# --------------------------------------------------------------------------- #
+
+async def _any_client():
+    """Any connected client, for resolving a channel. Falls back to connecting
+    the first stored account if none are up yet."""
+    for r in _pool(include_frozen=True):
+        c = CLIENTS.get(r["id"])
+        if c and c.is_connected():
+            return c
+    rows = list_accounts()
+    if rows:
+        try:
+            return await ensure_client(rows[0])
+        except Exception:
+            return None
+    return None
+
+
+@require_admin
+async def cmd_autowatch(update, context):
+    args = context.args
+    action = args[0].lower() if args else "list"
+
+    if action == "list":
+        rows = list_watches()
+        if not rows:
+            await reply(
+                update,
+                "No channels watched yet.\n"
+                "/autowatch add &lt;@channel or link&gt; — new posts there then get "
+                "auto views + reactions (toggle with /autoview, /autoreact; "
+                "tune with /settings).",
+            )
+            return
+        s = load_settings()
+        lines = [
+            f"<b>Watched channels ({len(rows)})</b> — "
+            f"auto-view {'ON' if s['auto_view'] else 'OFF'}, "
+            f"auto-react {'ON' if s['auto_react'] else 'OFF'}:"
+        ]
+        for r in rows:
+            lines.append(f"• <b>{_esc(r['title'] or r['chat_key'])}</b> (<code>{r['chat_id']}</code>)")
+        lines.append("\n/autowatch remove &lt;@channel&gt; to stop.")
+        await reply(update, "\n".join(lines))
+        return
+
+    if action == "add":
+        if len(args) < 2:
+            await reply(update, "Usage: /autowatch add &lt;@channel or t.me link&gt;")
+            return
+        target = args[1]
+        client = await _any_client()
+        if client is None:
+            await reply(update, "No connected account to resolve the channel. Log one in first.")
+            return
+        try:
+            ent = await client.get_entity(parse_target(target))
+            cid = utils.get_peer_id(ent)
+            title = getattr(ent, "title", None) or getattr(ent, "username", None) or str(cid)
+        except Exception as e:
+            await reply(update, f"Could not resolve that channel: {_esc(e)}")
+            return
+        add_watch(target, cid, title, update.effective_chat.id)
+        refresh_watches()
+        await reply(
+            update,
+            f"👁️ Now watching <b>{_esc(title)}</b>. New posts will auto-engage.\n"
+            f"⚠️ Make sure some accounts have JOINED it "
+            f"(e.g. <code>/joinall {_esc(target)}</code>) — the bot only sees posts "
+            f"through member accounts.",
+        )
+        return
+
+    if action == "remove":
+        if len(args) < 2:
+            await reply(update, "Usage: /autowatch remove &lt;@channel or link&gt;")
+            return
+        target = args[1]
+        rows = list_watches()
+        match = next((r for r in rows if r["chat_key"] == target or r["title"] == target), None)
+        if match is None:
+            client = await _any_client()
+            if client:
+                try:
+                    cid = utils.get_peer_id(await client.get_entity(parse_target(target)))
+                    match = next((r for r in rows if r["chat_id"] == cid), None)
+                except Exception:
+                    pass
+        if match is None:
+            await reply(update, "No watched channel matches that. See /autowatch list.")
+            return
+        remove_watch(match["chat_id"])
+        refresh_watches()
+        await reply(update, f"✅ Stopped watching <b>{_esc(match['title'] or match['chat_key'])}</b>.")
+        return
+
+    await reply(update, "Usage: /autowatch [list | add &lt;channel&gt; | remove &lt;channel&gt;]")
+
+
+# --------------------------------------------------------------------------- #
 # Free-text router -- feeds the active conversation step
 # --------------------------------------------------------------------------- #
 
@@ -1299,6 +1954,9 @@ async def on_message(update, context):
 # --------------------------------------------------------------------------- #
 
 async def _post_init(app):
+    global BOT
+    BOT = app.bot
+    refresh_watches()
     cmds = [
         BotCommand("addaccount", "log in a new account"),
         BotCommand("accounts", "list your accounts"),
@@ -1312,11 +1970,23 @@ async def _post_init(app):
         BotCommand("setname", "change the name"),
         BotCommand("setbio", "change the bio"),
         BotCommand("setphoto", "change the photo"),
-        BotCommand("view", "add a view to a post"),
+        BotCommand("view", "add view(s) to a post"),
         BotCommand("react", "react to a post"),
         BotCommand("viewall", "view from all accounts"),
         BotCommand("reactall", "react from all accounts"),
         BotCommand("joinall", "join from all accounts"),
+        BotCommand("boost", "random views + reactions"),
+        BotCommand("settings", "show engagement settings"),
+        BotCommand("setviews", "set random views range"),
+        BotCommand("setreacts", "set random reactions range"),
+        BotCommand("setspeed", "set speed variance"),
+        BotCommand("setemojis", "set reaction emoji set"),
+        BotCommand("autowatch", "watch channels for new posts"),
+        BotCommand("autoview", "auto-view new posts on|off"),
+        BotCommand("autoreact", "auto-react new posts on|off"),
+        BotCommand("freeze", "pull accounts out of the pool"),
+        BotCommand("unfreeze", "return accounts to the pool"),
+        BotCommand("frozen", "list frozen accounts"),
         BotCommand("addadmin", "grant access (master)"),
         BotCommand("removeadmin", "revoke access (master)"),
         BotCommand("admins", "list admins (master)"),
@@ -1382,6 +2052,18 @@ def main():
     app.add_handler(CommandHandler("viewall", cmd_viewall))
     app.add_handler(CommandHandler("reactall", cmd_reactall))
     app.add_handler(CommandHandler("joinall", cmd_joinall))
+    app.add_handler(CommandHandler("boost", cmd_boost))
+    app.add_handler(CommandHandler("settings", cmd_settings))
+    app.add_handler(CommandHandler("setviews", cmd_setviews))
+    app.add_handler(CommandHandler("setreacts", cmd_setreacts))
+    app.add_handler(CommandHandler("setspeed", cmd_setspeed))
+    app.add_handler(CommandHandler("setemojis", cmd_setemojis))
+    app.add_handler(CommandHandler("autowatch", cmd_autowatch))
+    app.add_handler(CommandHandler("autoview", cmd_autoview))
+    app.add_handler(CommandHandler("autoreact", cmd_autoreact))
+    app.add_handler(CommandHandler("freeze", cmd_freeze))
+    app.add_handler(CommandHandler("unfreeze", cmd_unfreeze))
+    app.add_handler(CommandHandler("frozen", cmd_frozen))
     # free text / media that isn't a command feeds the active conversation step
     app.add_handler(MessageHandler(~filters.COMMAND, on_message))
 
