@@ -665,9 +665,9 @@ async def reply(update, text):
 
 HELP = """<b>Telegram Account Controller</b>
 
-<b>Accounts</b>
+<b>Accounts</b> (who's logged in)
 /addaccount – log in a new account (phone → code → 2FA)
-/accounts – list your logged-in accounts
+/accounts – list accounts (❄️ = frozen, shows usable pool)
 /select &lt;n&gt; – choose the active account
 /removeaccount &lt;n&gt; – delete an account's session
 /me – show the active account's own info
@@ -680,31 +680,35 @@ HELP = """<b>Telegram Account Controller</b>
 /setname &lt;first&gt; [last] – change the name
 /setbio &lt;text&gt; – change the bio/about
 /setphoto – change the profile photo (send a photo next)
-/view &lt;post link&gt; – add 1 view (or a count, or <code>random</code>)
-/react &lt;post link&gt; &lt;emoji&gt; – react (emoji, count, or <code>random</code>)
 
-<b>Act on ALL accounts at once</b>
+<b>Engagement</b> (one post, many accounts)
+/view &lt;post link&gt; – all accounts (or a count, or <code>random</code>)
+/react &lt;post link&gt; &lt;emoji&gt; – emoji, count, or <code>random</code>
 /viewall &lt;post link&gt; – add a view from every account
 /reactall &lt;post link&gt; &lt;emoji&gt; – react from every account
 /joinall &lt;link&gt; – join from every account
-
-<b>Organic engagement</b>
 /boost &lt;post link&gt; – random views + random reactions, speed-varied
-/settings – show the knobs below
-/setviews &lt;min&gt; &lt;max&gt; – random views per run
-/setreacts &lt;min&gt; &lt;max&gt; – random reactions per run
-/setspeed &lt;min&gt; &lt;max&gt; – seconds between batches (speed variance)
-/setemojis 👍 ❤️ 🔥 … – the random-reaction emoji set
 
-<b>Auto on new posts</b>
+<b>Auto on new posts</b> (fires on each new post)
 /autowatch add|remove|list &lt;channel&gt; – watch channels
 /autoview on|off – auto-view every new post
 /autoreact on|off – auto-react every new post
+<i>Tip: /joinall the channel FIRST – only member accounts
+receive its new posts.</i>
+
+<b>Settings</b> (the random knobs)
+/settings – show the current knobs
+/setviews &lt;min&gt; &lt;max&gt; – random views per run
+/setreacts &lt;min&gt; &lt;max&gt; – random reactions per run
+/setspeed &lt;min&gt; &lt;max&gt; – seconds between batches (speed variance)
+/setemojis 👍 ❤ 🔥 … – the random-reaction emoji set
+  (<code>/setemojis default</code> resets)
 
 <b>Freeze / active accounts</b>
 /freeze &lt;id&gt;|&lt;a&gt;-&lt;b&gt;|all – pull accounts out of the pool
 /unfreeze &lt;id&gt;|all – put them back
 /frozen – list frozen accounts
+<i>Example: /freeze 3-9 freezes accounts 3 through 9.</i>
 
 <b>Admin management</b> (master only)
 /addadmin &lt;id&gt; – let a Telegram id use the bot
@@ -843,7 +847,7 @@ async def cmd_select(update, context):
     await reply(update, f"Active account is now <b>{_esc(acc['label'] or acc['phone'])}</b>.")
 
 
-@require_master
+@require_admin
 async def cmd_removeaccount(update, context):
     if not context.args or not context.args[0].isdigit():
         await reply(update, "Usage: /removeaccount &lt;account number&gt;")
@@ -861,7 +865,7 @@ async def cmd_removeaccount(update, context):
 # Login flow
 # --------------------------------------------------------------------------- #
 
-@require_master
+@require_admin
 async def cmd_addaccount(update, context):
     uid = update.effective_user.id
     pending[uid] = {"flow": "login", "step": "phone"}
