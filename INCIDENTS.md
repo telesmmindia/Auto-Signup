@@ -26,6 +26,29 @@ Template:
 
 ---
 
+## 2026-12-16 — channel_info.py: sheet stopped filling, STATUS blank on every new row
+- **Seen as:** 107 new rows with an empty STATUS and nothing happening. In the
+  pane (VPS, `autosignup:16` "channel details updated"): `[row 280] FLOOD WAIT
+  72322s -- pausing all lookups`, then `flood-wait active, …s left -- skipping
+  the rest of this poll` every 20s.
+- **Cause:** Telegram's limit, made worse by our code. 233 channels fetched since
+  the last limit got the account a **20-hour** wait on looking up usernames
+  (`ResolveUsername`). That wait covers only that request, but the script
+  stopped everything, looked up channels it already had saved, and wrote
+  nothing to waiting rows, so it looked dead.
+- **Seen before?** the short waits (1-49 min) yes, routinely. A 20-hour one, no.
+  2026-12-02 (lost connection) looks similar but leaves `❌` rows.
+- **Fix:** waits are tracked per kind of lookup. Channels already in
+  `channel_info.session` are read without a username lookup (checked against
+  the live username, so a moved @name is never mis-filled), and invite links
+  carry on. Waiting rows say `⏳ Telegram limit, auto-fetches after <time>`.
+  Deployed and restarted: 73 of 107 rows filled while the username block was
+  still on. The other 34 are new usernames and wait for it to end.
+- **If it comes back:** read the STATUS text, it names the time. Restarting does
+  not shorten the wait. More than ~200 NEW usernames in one go can trigger the
+  long wait again, so spread big lists over days. Keep `channel_info.session`:
+  deleting it loses the saved channels as well as the login.
+
 ## 2026-12-14 — insta-auto: healthy proxy reported as dead, told the operator to renew it
 - **Seen as:** in chat `❌ Proxy not responding: HTTPSConnectionPool(host='api.ipify.org',
   port=443): Read timed out. (read timeo` followed by

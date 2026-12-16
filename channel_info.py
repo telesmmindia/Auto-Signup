@@ -28,9 +28,11 @@ counts change), clear its STATUS cell by hand.
 
 A real result (a resolved channel, or a genuine "no such username" / "this is
 private") is terminal. A Telegram FLOOD WAIT is NOT: it's written as a
-"⏳ flood-wait, auto-retrying" marker and picked back up automatically once
-the wait expires, no manual clearing needed -- same distinction
-balance_checker.py draws between an application result and an infra block.
+"⏳ Telegram limit, auto-fetches after <time>" marker and picked back up
+automatically once the wait expires, no manual clearing needed -- same
+distinction balance_checker.py draws between an application result and an
+infra block. The wait covers only the KIND of lookup that hit it (see
+_blocked_until), so other rows carry on meanwhile.
 A lost connection to Telegram is not a result either: the row gets a
 "⏳ connection lost, auto-retrying" marker and the next poll reconnects
 before touching it (see ensure_connected()).
@@ -91,9 +93,10 @@ from google.oauth2.service_account import Credentials
 from telethon import TelegramClient
 from telethon.errors import FloodWaitError, RPCError
 from telethon.tl.functions.channels import GetFullChannelRequest
+from telethon.tl.functions.contacts import ResolveUsernameRequest
 from telethon.tl.functions.messages import CheckChatInviteRequest, GetFullChatRequest
 from telethon.tl.functions.users import GetFullUserRequest
-from telethon.tl.types import Channel, Chat, ChatInviteAlready, ChatInvitePeek, User
+from telethon.tl.types import Channel, Chat, ChatInviteAlready, ChatInvitePeek, InputPeerChannel, User
 
 # Unlike the other sheet scripts this one does NOT import main -- nothing here
 # touches Playwright or the signup engine, so there's no bare load_dotenv()
@@ -137,10 +140,18 @@ HEADER = ["CHANNEL", "TITLE", "USERNAME", "ID", "TYPE", "MEMBERS", "POSTS",
           "DESCRIPTION", "CREATED", "LAST POST", "FLAGS", "LINK", "STATUS"]
 LAST_COL = "M"  # the STATUS column -- keep in step with HEADER's length
 
-# Set while a FloodWait is in force -- every row is skipped (no Telegram call
-# at all, not even a paced one) until it passes, since a flood wait applies to
-# the whole account, not to the one channel that happened to trigger it.
-_blocked_until = 0.0
+# When each kind of lookup may be used again (unix time). Telegram's flood
+# waits are per account AND per request type: after ~230 username lookups it
+# banned ResolveUsername for 20 HOURS (INCIDENTS.md 2026-12-16), which says
+# nothing about invite links or channels this session already knows. So only
+# the rows needing the blocked kind wait. "all" is a wait on a request every
+# row makes (GetFullChannel, history), which does stop everything.
+_blocked_until = {"resolve": 0.0, "invite": 0.0, "all": 0.0}
+
+# Usernames whose saved reference turned out to be wrong. They need a real
+# lookup, so they must queue behind a "resolve" wait like a new name does --
+# otherwise they'd retry the blocked lookup on every poll.
+_stale_names = set()
 
 
 def normalize_target(raw):
@@ -175,6 +186,56 @@ def normalize_target(raw):
     if s.lstrip("-").isdigit():
         return ("id", int(s))
     return ("public", s)
+
+
+def _cached_channel(client, name):
+    """The session file's saved reference to a public channel this account has
+    looked up before, or None. With it the channel can be read directly, with
+    no ResolveUsername call -- the one Telegram rations hardest."""
+    if name.lower() in _stale_names:
+        return None
+    try:
+        peer = client.session.get_input_entity(name)
+    except (ValueError, TypeError):
+        return None
+    return peer if isinstance(peer, InputPeerChannel) else None
+
+
+def lookup_kind(client, raw):
+    """Which rationed lookup this row needs: "resolve", "invite", or None."""
+    target = normalize_target(raw)
+    if target is None:
+        return None
+    kind, value = target
+    if kind == "invite":
+        return "invite"
+    if kind == "public" and _cached_channel(client, value) is None:
+        return "resolve"
+    return None
+
+
+def blocked_for(kind):
+    """Unix time this kind of row has to wait for, or 0 if it can run now."""
+    until = max(_blocked_until["all"], _blocked_until.get(kind, 0.0))
+    return until if until > time.time() else 0.0
+
+
+def note_flood_wait(e):
+    """Records a FloodWaitError against the kind of request that hit it."""
+    request = getattr(e, "request", None)
+    if isinstance(request, ResolveUsernameRequest):
+        kind = "resolve"
+    elif isinstance(request, CheckChatInviteRequest):
+        kind = "invite"
+    else:
+        kind = "all"
+    _blocked_until[kind] = time.time() + e.seconds + 5
+    return kind
+
+
+def waiting_status(until):
+    return ("⏳ Telegram limit, auto-fetches after "
+            + time.strftime("%Y-%m-%d %H:%M", time.localtime(until)))
 
 
 def _fmt_date(dt):
@@ -229,6 +290,13 @@ async def fetch_details(client, raw):
     if kind == "invite":
         return await _fetch_invite(client, value)
 
+    if kind == "public":
+        details = await _fetch_cached(client, value)
+        if details is not None:
+            return details
+        if _cached_channel(client, value) is not None:
+            _stale_names.add(value.lower())
+
     try:
         entity = await client.get_entity(value)
     except (ValueError, TypeError) as e:
@@ -241,15 +309,44 @@ async def fetch_details(client, raw):
                 "@username or t.me link in column A instead") from e
         raise
 
+    if kind == "public":
+        _stale_names.discard(value.lower())  # the lookup refreshed the session
     return await _details_for_entity(client, entity)
 
 
-async def _details_for_entity(client, entity):
+async def _fetch_cached(client, name):
+    """Reads a public channel through the session's saved reference, skipping
+    the username lookup. None means "look it up properly": never seen before,
+    the saved reference no longer works, or the @username has since moved to a
+    different channel (checked against the live answer, so a stale entry can
+    never fill a row with somebody else's details)."""
+    peer = _cached_channel(client, name)
+    if peer is None:
+        return None
+    try:
+        full = await client(GetFullChannelRequest(peer))
+    except FloodWaitError:
+        raise
+    except RPCError:
+        return None
+    entity = next((c for c in full.chats if c.id == peer.channel_id), None)
+    if not isinstance(entity, Channel):
+        return None
+    names = [entity.username] + [u.username for u in (entity.usernames or [])
+                                 if u.active]
+    if name.lower() not in {n.lower() for n in names if n}:
+        return None
+    return await _details_for_entity(client, entity, full)
+
+
+async def _details_for_entity(client, entity, full=None):
     """The shared "read everything off a resolved chat" half of
     fetch_details(), split out so the invite path can hand in a chat object it
-    already has rather than resolving it a second time."""
+    already has rather than resolving it a second time. `full` is the channel's
+    GetFullChannel answer when the caller already has it."""
     if isinstance(entity, Channel):
-        full = await client(GetFullChannelRequest(entity))
+        if full is None:
+            full = await client(GetFullChannelRequest(entity))
         fc = full.full_chat
         if entity.broadcast:
             kind_label = "channel"
@@ -415,6 +512,15 @@ def write_status(ws, row_idx, status):
     ws.update(values=[[status]], range_name=f"{LAST_COL}{row_idx}")
 
 
+def mark_waiting(ws, waiting):
+    """Tells the sheet which rows are waiting on Telegram and until when. Left
+    blank, a long wait is indistinguishable from a dead script. One API call
+    for all of them; `waiting` is [(row_idx, status)]."""
+    if waiting:
+        ws.batch_update([{"range": f"{LAST_COL}{i}", "values": [[status]]}
+                         for i, status in waiting])
+
+
 async def ensure_connected(client):
     """Returns True once the client is connected, reconnecting first if it
     isn't.
@@ -449,18 +555,17 @@ async def ensure_connected(client):
 async def process_row(client, ws, row_idx, raw):
     """Fetches one row and writes the result. Returns False when the rest of
     this poll should be skipped (the connection to Telegram is gone)."""
-    global _blocked_until
     ts = time.strftime("%Y-%m-%d %H:%M")
     print(f"[row {row_idx}] fetching {raw!r}...")
     try:
         details = await fetch_details(client, raw)
     except FloodWaitError as e:
-        # Telegram-wide cooldown on this account, not a fact about this
-        # channel. Pause everything and leave the row retryable.
-        _blocked_until = time.time() + e.seconds + 5
-        mins = max(1, round(e.seconds / 60))
-        print(f"[row {row_idx}] FLOOD WAIT {e.seconds}s -- pausing all lookups")
-        write_status(ws, row_idx, f"⏳ {ts} flood-wait ~{mins} min, auto-retrying")
+        # A cooldown on this account, not a fact about this channel. Pause
+        # that kind of lookup and leave the row retryable.
+        kind = note_flood_wait(e)
+        print(f"[row {row_idx}] FLOOD WAIT {e.seconds}s -- pausing "
+              f"{kind} lookups")
+        write_status(ws, row_idx, waiting_status(_blocked_until[kind]))
         return True
     except _CONNECTION_ERRORS as e:
         # Our connection, not this channel. Leave the row retryable and stop
@@ -492,20 +597,32 @@ async def process_row(client, ws, row_idx, raw):
 async def poll_once(client, ws):
     rows = ws.get_all_values()
     rows = ensure_header(ws, rows)
+    ready, waiting = [], []
     for i, row in enumerate(rows[1:], start=2):  # row 1 is the header
         row = list(row) + [""] * (len(HEADER) - len(row))
         raw, status = row[0].strip(), row[COL_STATUS - 1].strip()
         if not raw:
             continue
-        # Empty STATUS (never fetched) or a "⏳ flood-wait" marker (not a real
-        # result) are both eligible. Anything else is terminal -- clear it by
-        # hand to refresh that row.
+        # Empty STATUS (never fetched) or a "⏳" marker (not a real result)
+        # are both eligible. Anything else is terminal -- clear it by hand to
+        # refresh that row.
         if status and not status.startswith("⏳"):
             continue
-        if time.time() < _blocked_until:
-            wait = int(_blocked_until - time.time())
-            print(f"flood-wait active, {wait}s left -- skipping the rest of this poll")
-            return
+        until = blocked_for(lookup_kind(client, raw))
+        if until:
+            waiting.append((i, status, waiting_status(until)))
+        else:
+            ready.append((i, raw))
+    if waiting:
+        print(f"{len(waiting)} row(s) waiting on Telegram's limit, "
+              f"{len(ready)} can run now")
+        # Only rows whose text would change, so a long wait costs one write.
+        mark_waiting(ws, [(i, new) for i, old, new in waiting if old != new])
+
+    for i, raw in ready:
+        # Re-checked: an earlier row in this same pass may have hit a limit.
+        if blocked_for(lookup_kind(client, raw)):
+            continue
         # Checked per row, not per poll: a long sheet can outlast a connection.
         if not await ensure_connected(client):
             return

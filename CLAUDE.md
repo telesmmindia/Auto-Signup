@@ -3214,8 +3214,13 @@ layout — adding a column means editing those two constants and the details dic
   `CHANNEL_SESSION` (gitignored `*.session`).
 - **No concurrency, and don't add any.** Telegram rate-limits per **account**, not
   per IP, so parallelism buys nothing and risks a multi-hour flood-wait. Rows go
-  one at a time with `CHANNEL_SPACING_SECONDS` (3s); a FloodWait pauses every row
-  via module-level `_blocked_until`.
+  one at a time with `CHANNEL_SPACING_SECONDS` (3s).
+- **A FloodWait pauses only the kind of lookup that hit it** (`_blocked_until`:
+  `resolve` / `invite` / `all`, 2026-12-16). Username lookups are the scarce one:
+  a run of 233 fetches earned a **20-hour** wait. A channel already in the session
+  file is read through `_fetch_cached()` with no username lookup, so refreshing
+  old rows doesn't spend it; only new usernames do. Waiting rows say
+  `⏳ Telegram limit, auto-fetches after <time>`.
 - Invite links use `CheckChatInviteRequest`, which reads info **without joining**.
   This script never joins, posts, or messages.
 - `write_row()` updates `B..M` in **one** `ws.update()` — Google's per-minute write
