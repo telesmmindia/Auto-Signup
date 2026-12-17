@@ -248,6 +248,22 @@ def init_db():
         cols = {r["name"] for r in conn.execute("PRAGMA table_info(accounts)")}
         if "frozen" not in cols:
             conn.execute("ALTER TABLE accounts ADD COLUMN frozen INTEGER DEFAULT 0")
+        # Per-account device/API identity. Sessions imported from the DragonSim
+        # desktop generator (import_desktop_sessions.py) are authorized under
+        # Telegram Desktop's api_id 2040 with a Windows fingerprint; reconnecting
+        # them under the controller's own API_ID/device would show a different
+        # app for the same authorization. These columns let each account come
+        # back exactly as it was minted. NULL falls back to the global
+        # API_ID/API_HASH and Telethon's default device -- i.e. every account
+        # logged in here via /addaccount is unaffected.
+        for _col, _type in (
+            ("api_id", "INTEGER"), ("api_hash", "TEXT"),
+            ("device_model", "TEXT"), ("system_version", "TEXT"),
+            ("app_version", "TEXT"), ("lang_code", "TEXT"),
+            ("system_lang_code", "TEXT"),
+        ):
+            if _col not in cols:
+                conn.execute(f"ALTER TABLE accounts ADD COLUMN {_col} {_type}")
         # Channels watched for auto-views/auto-reactions. chat_id is the marked
         # peer id (-100...) that Telethon's NewMessage event reports, stored so
         # a new post can be matched without a lookup.
@@ -353,13 +369,39 @@ def remove_watch(chat_id):
 # Telethon client helpers
 # --------------------------------------------------------------------------- #
 
-def _new_client(session_str=""):
+def _new_client(session_str="", *, api_id=None, api_hash=None,
+                device_model=None, system_version=None, app_version=None,
+                lang_code=None, system_lang_code=None):
     """A Telethon client bound to the current running asyncio loop (the one
-    python-telegram-bot runs handlers in). auto_reconnect keeps it online."""
+    python-telegram-bot runs handlers in). auto_reconnect keeps it online.
+
+    The api_*/device_* args let an imported desktop session reconnect under the
+    exact identity it was authorized with (api_id 2040 + a Windows fingerprint
+    for the DragonSim desktop sessions). Any left as None fall back to the
+    global API_ID/API_HASH and Telethon's default device, so accounts logged in
+    here via /addaccount are unchanged."""
+    dev = {}
+    if device_model:     dev["device_model"] = device_model
+    if system_version:   dev["system_version"] = system_version
+    if app_version:      dev["app_version"] = app_version
+    if lang_code:        dev["lang_code"] = lang_code
+    if system_lang_code: dev["system_lang_code"] = system_lang_code
     return TelegramClient(
-        StringSession(session_str), API_ID, API_HASH,
+        StringSession(session_str),
+        int(api_id) if api_id else API_ID,
+        api_hash or API_HASH,
         auto_reconnect=True, connection_retries=None, retry_delay=2,
+        **dev,
     )
+
+
+def _row_get(row, key, default=None):
+    """Read a column that may be absent on a very old row or NULL on a new one."""
+    try:
+        v = row[key]
+    except (IndexError, KeyError):
+        return default
+    return default if v is None else v
 
 
 # --------------------------------------------------------------------------- #
@@ -377,7 +419,16 @@ async def ensure_client(acc_row):
     acc_id = acc_row["id"]
     client = CLIENTS.get(acc_id)
     if client is None:
-        client = _new_client(acc_row["session"])
+        client = _new_client(
+            acc_row["session"],
+            api_id=_row_get(acc_row, "api_id"),
+            api_hash=_row_get(acc_row, "api_hash"),
+            device_model=_row_get(acc_row, "device_model"),
+            system_version=_row_get(acc_row, "system_version"),
+            app_version=_row_get(acc_row, "app_version"),
+            lang_code=_row_get(acc_row, "lang_code"),
+            system_lang_code=_row_get(acc_row, "system_lang_code"),
+        )
         CLIENTS[acc_id] = client
     if not client.is_connected():
         await client.connect()
