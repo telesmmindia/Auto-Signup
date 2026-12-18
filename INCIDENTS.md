@@ -26,6 +26,38 @@ Template:
 
 ---
 
+## 2026-12-18 — "wager bots not working": one dead gameplay bot, the rest were fine
+- **Seen as:** operator reported the wager bots were not working. Every gameplay
+  and stockmarket pane showed only `WARNING Transient Telegram network error
+  (auto-retried): httpx.ReadError:` and occasional `Bad Gateway`. The three
+  tournament watchers showed `(could not read I1: APIError: [500]: Internal
+  error encountered.)`, `[502]`, `[503]` and `('Connection aborted.',
+  RemoteDisconnected(…))`. The funcrash baccarat pane was blank.
+- **Cause:** three different things, and **only one was real**.
+  1. The `httpx.ReadError` / `Bad Gateway` lines are Telegram polling hiccups
+     that auto-retry. They are **not** a fault — every one of those bots was
+     alive and waiting for `/run`. A pane showing nothing but these is healthy.
+  2. The watchers' `could not read I1` was **Google's Sheets API**, transient:
+     the same watcher read the cell fine on restart and for every poll after.
+  3. funcrash baccarat really had died — `BrokenPipeError(32, 'Broken pipe')`
+     out of asyncio's `unix_events.py`, i.e. its stdout pipe went away. Its
+     wrapper `.run_funcrash_gameplay.sh` had **not** restarted it.
+- **Seen before?** no.
+- **Fix:** restarts only, no code change. funcrash: Ctrl-C in its window, the
+  wrapper auto-restarted it (`Application started`, 19:05). starexch watcher:
+  Ctrl-C + re-sent its command by hand — **it has no restart wrapper**, its
+  window is `sh -c bash -c '… ; exec bash'`, so a bare Ctrl-C leaves a prompt
+  and nothing running. No tournament was started; the watcher only polls I1.
+- **If it comes back:** don't read a pane full of `httpx.ReadError` as a dead
+  bot — `ps aux | grep <env file>` is the test. A blank pane is not proof
+  either: funcrash's own process was alive on `pts/113` with its scrollback
+  pushed out of view, so check the tty with
+  `tmux list-panes -a -F "#{pane_tty} #{window_name}"` before restarting, or a
+  second copy gets launched. starexch's last tournament is still unfinished —
+  it ended with no winner ("game tab opened but its UI frame never loaded" for
+  every seat, 9 accounts still holding ~₹3,039); re-trigger it by typing START
+  in I1, and see CLAUDE.md's seat-decay section if the seating fails again.
+
 ## 2026-12-16 — channel_info.py: sheet stopped filling, STATUS blank on every new row
 - **Seen as:** 107 new rows with an empty STATUS and nothing happening. In the
   pane (VPS, `autosignup:16` "channel details updated"): `[row 280] FLOOD WAIT
