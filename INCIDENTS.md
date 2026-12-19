@@ -26,6 +26,55 @@ Template:
 
 ---
 
+## 2026-12-20 — starexch Stock Market: first run that ever BET, and it bet one-sided — ₹190 lost
+- **Seen as:** `[Pair #7] ⚠️ Attempt 2: unhedged exposure, retrying (0/50 hedged
+  so far)…`, and in the run record
+  `Attempt N: only the UP bet landed (account 8178…264 exposed for ₹100 this
+  hand, not counted as hedged).` Twice, run #11, 2026-12-19 22:27-22:32,
+  stopped by the operator at attempt 2.
+- **This is progress, not a regression.** Every previous run of this bot ended
+  `setup_failed` with 0 rounds (runs #7-#10, #12). Run #11 is the first time
+  **both seats opened** (`✅ Table ready` for both, 22:28:56 and 22:29:00) and
+  the first time this bot has ever placed a bet.
+- **Money: ₹190 lost, and only on one account.** UP `8178…264` 5044 → 4854;
+  DOWN `7011…156` 5085 → 5085, untouched. Two ₹100 bets went down on UP with
+  nothing opposite them, so they were ordinary losing bets, not a hedge. The
+  guard worked as designed — an unhedged hand is NOT counted as a round, and
+  `/stoprun` at attempt 2 kept it to ₹190 of the ₹500 that 5 attempts would
+  have risked.
+- **Cause: not established.** What is ruled out by the record: the chip was
+  selected on BOTH sides before the loop (otherwise `chip_select_failed`
+  aborts before any bet), both windows read open and both TOTAL BETs read 0/0
+  at the moment of the click (that gate is what fires the two clicks at all),
+  and both balances were far above ₹100. So the DOWN side was clicked into an
+  apparently-open window and nothing registered. The likeliest remaining
+  reading is the documented frozen-feed/blind-seat fault (INCIDENTS
+  2026-12-03…12-08): a stalled tab keeps rendering "PLACE YOUR BETS" in
+  `[data-role="instruction-message"]`, so `_betting_open()` answers True off
+  stale text while the real window is shut. Unproven.
+- **Seen before?** The one-sided landing has (2026-07-17, which is why the
+  both-windows-open gate exists). On starexch, no — nothing here had bet
+  before.
+- **Fix:** no betting behaviour changed. The gap closed is **evidence**:
+  `run_paired_hedge` was discarding `_place_stake`'s return value, so the only
+  failure in the whole engine that costs real money recorded nothing about the
+  side that failed. It now keeps both sides' click results and
+  `_short_side_diag()` names, on the short side: whether every click was
+  **issued** (bet spot found and clicked) or never issued, its chip rail, and
+  whether its window still reads open. That goes into the chat message and
+  into `unhedged_rounds` (`short_side`/`short_account`/`why`). Same reasoning
+  as the `no_open_window` counters — a cause that is not written down is as
+  undiagnosable next time as it was this time. Deployed to the VPS (backup
+  `main.py.bak-shortdiag`) and the bot restarted 00:59:45.
+- **If it comes back:** read the new `came up short:` clause first.
+  *"the click was never issued"* is our side — the bet spot was missing or
+  unclickable, so look at the seat. *"every click was issued but nothing
+  registered"* with the window still reading open is the frozen-feed fault:
+  only a fresh seat mends it, and the address is the thing to vary (per
+  INCIDENTS 2026-12-19, vary it with a FRESH account or you are measuring
+  Evolution's per-account launch limit instead). Either way, `/stoprun` early
+  — each attempt is another ₹100 of real exposure, and the engine will try 5.
+
 ## 2026-12-19 — account controller bot: answers nothing, but the process is alive
 - **Seen as:** operator: "the bot freezed i guess". `/addaccount` sent at
   18:59 got no reply at all — no error in chat, no "unknown command", nothing.

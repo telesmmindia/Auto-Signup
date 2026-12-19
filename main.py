@@ -4477,6 +4477,48 @@ def describe_chip_rail(frame):
     return f"chips {chips}, currently selected ₹{r.get('selected')}"
 
 
+def _short_side_diag(frame, executor, game, clicked):
+    """One line saying WHY one side of a hedge staked less than the other.
+
+    An unhedged hand is the only failure in run_paired_hedge that costs real
+    money, and until 2026-12-20 it recorded nothing whatever about the side
+    that failed -- the same evidence gap `no_open_window`'s counters were
+    added to close, and it cost a live starexch Stock Market run (pair #7,
+    2026-12-19: two ₹100 bets landed on UP with nothing on DOWN, -₹190, and
+    the record said only "only the UP bet landed").
+
+    `clicked` is _place_stake's return value and is the one fact that cannot
+    be recovered after the hand: it separates "we never issued the click"
+    (bet spot missing or not clickable) from "we clicked and the table
+    ignored it" (a window that shut under us, or a frozen feed still
+    rendering an open one). The rail and phase are read straight afterwards,
+    so they are a hint about the state, not proof of what it was at the
+    click. Every read is defensive -- a diagnosis must never be the thing
+    that breaks the retry it is explaining."""
+    def _probe():
+        try:
+            rail = describe_chip_rail(frame)
+        except Exception:
+            rail = "chip rail unreadable"
+        try:
+            phase = "open" if _betting_open(frame, game) else "closed"
+        except Exception:
+            phase = "unreadable"
+        return rail, phase
+
+    try:
+        # Playwright thread affinity: the Player side's frame may only be
+        # touched on its own single-worker pool, same as every other paired
+        # read in run_paired_hedge.
+        rail, phase = (executor.submit(_probe).result() if executor else _probe())
+    except Exception:
+        rail, phase = "chip rail unreadable", "unreadable"
+    lead = ("every click was issued but nothing registered"
+            if clicked else
+            "the click was never issued (bet spot missing or not clickable)")
+    return f"{lead}; {rail}; its window now reads {phase}"
+
+
 # Full markup of the cash-out panel, used only for diagnosis: the enabled
 # styling can only be observed with a real position open, so a normal hedged
 # round captures it once and stores it on the run record.
@@ -5659,8 +5701,8 @@ def run_paired_hedge(banker_creds, player_creds, amount, rounds,
                 # plan on both sides, so they stay equal.
                 p_fut = player_exec.submit(_place_stake, fr_p, game.side_b_role,
                                            stake_groups)
-                _place_stake(fr_b, game.side_a_role, stake_groups)
-                p_fut.result()
+                clicked_b = _place_stake(fr_b, game.side_a_role, stake_groups)
+                clicked_p = p_fut.result()
                 # Poll rather than sleeping a flat 1.5s: a multi-chip stake is
                 # several clicks per side, so TOTAL BET reaches its final value
                 # later than a single click's does, and reading too early would
@@ -5726,18 +5768,27 @@ def run_paired_hedge(banker_creds, player_creds, amount, rounds,
                     unhedged = True
                     if got_b > got_p:
                         exposed, side = banker_creds["username"], game.side_a_label
+                        short_user, short_label = (player_creds["username"],
+                                                   game.side_b_label)
+                        short_fr, short_exec, short_clicked = fr_p, player_exec, clicked_p
                     else:
                         exposed, side = player_creds["username"], game.side_b_label
+                        short_user, short_label = (banker_creds["username"],
+                                                   game.side_a_label)
+                        short_fr, short_exec, short_clicked = fr_b, None, clicked_b
                     gap = abs(got_b - got_p)
                     landed = (f"only the {side} bet landed" if min(got_b, got_p) == 0
                               else f"the two sides landed unequally (₹{got_b} vs ₹{got_p})")
+                    why = _short_side_diag(short_fr, short_exec, game, short_clicked)
                     summary["messages"].append(
                         f"Attempt {attempt}: {landed} (account {exposed} exposed for "
-                        f"₹{gap} this hand, not counted as hedged). Waiting for it to "
+                        f"₹{gap} this hand, not counted as hedged). The {short_label} "
+                        f"side ({short_user}) came up short: {why}. Waiting for it to "
                         "settle, then retrying.")
                     summary.setdefault("unhedged_rounds", []).append(
                         {"attempt": attempt, "side": side, "account": exposed,
-                         "amount": gap})
+                         "amount": gap, "short_side": short_label,
+                         "short_account": short_user, "why": why})
                     _screenshot_pair(gp_b, gp_p, summary,
                                      f"partial-attempt{attempt}", player_exec)
                     break
