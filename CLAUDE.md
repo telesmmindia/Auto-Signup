@@ -726,6 +726,24 @@ they are listed explicitly. The btag route is winclash's (`/?btag=` → 302
   and `.casinoLink` tiles are present but have never been driven here.
 - Config: `.env.playkaro365.signup.example`. Per-IP signup limits are
   unmeasured on this site — read the refusals before setting `/proxycap`.
+- **Live on the VPS 2026-12-19** as **@Playkarosignup_bot** (tmux window
+  "playkaro365 signup", log `logs_playkaro365_signup.log`, master
+  1250201381). It starts deliberately conservative, and the two settings
+  are the ones to revisit first:
+  - **`fast` is OFF.** The first real signup goes through the BROWSER,
+    where the OTP steps are run by the site's own JavaScript; the fast
+    path reimplements them and that half has never been watched. Turn it
+    on with `/fast on` once one `/newacc` has completed on a real number.
+  - **A FIXED proxy, not the rotating gateway** (`43.247.29.58`, pool
+    `103.25.1.36` / `103.25.2.110`, three different ranges, `/proxycap 6`).
+    Browser + rotating gateway is the documented bad pairing — the WAF
+    token is bound to the exit IP that minted it, so a per-connection
+    gateway invalidates it before REGISTER is clicked (spin24star, 1 in 5).
+    Switch to the mobile gateway only together with `/fast on`. All 16
+    fixed proxies answered playkaro365 with a clean 200 and no challenge
+    when checked from the VPS that day.
+  - ⚠️ **No btag is set** — `BOT_SITE_URL` is the bare domain, so signups
+    made now are **uncredited**. Set `/btag <code>` before any volume.
 
 ### funcrash's Mines: wagering with no risk and no reveal (`BOT_MODE=mines`)
 
@@ -1817,7 +1835,9 @@ Production layout: `.env.cricmatch` (signup), `.env.spin24star` (signup),
 `.env.funcrash.gameplay` (gameplay, "Fun crash baccarat", tmux window
 "funcrash baccarat", moved off the Mac 2026-12-08),
 `.env.starexch.stockmarket` (stockmarket, added 2026-12-10 — config only, no
-code change; see starexch's own section for what is and is not verified).
+code change; see starexch's own section for what is and is not verified),
+`.env.playkaro365.signup` (signup, @Playkarosignup_bot, tmux window
+"playkaro365 signup", live 2026-12-19 — no signup made yet).
 
 **`--env` is parsed from `sys.argv` at module level and loaded with
 `load_dotenv(_env_file, override=True)`. The `override=True` is load-bearing:**
