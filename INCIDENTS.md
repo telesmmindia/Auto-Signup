@@ -26,6 +26,30 @@ Template:
 
 ---
 
+## 2026-12-19 — hedge runs: one exit IP per ID, not per run
+- **Seen as:** operator — "if both ids log in via same proxy one opens another
+  one doesn't". In the logs that is a `setup_failed` naming one side only,
+  while the other side seated fine on the same address moments earlier.
+- **Cause:** a `/run` is **two logins seconds apart** and these sites count
+  logins per exit IP, so one address per run was already at the measured
+  limit before any retry. `HEDGE_PROXY_FILE` was rationing runs, not logins.
+- **Seen before?** yes, the same per-IP login door as 2026-11-29/11-30 (four
+  spin24star pairs, 8 logins through one address) — this is the next layer of
+  it, inside a single run.
+- **Fix:** `run_paired_hedge(..., player_proxy=...)` gives the Player side its
+  own address, parsed and bridged independently (two `stop_bridge` calls);
+  `_pick_hedge_proxies()` hands out two least-busy addresses per `/run`. A
+  pool of fewer than two lines falls back to the shared single address, byte
+  for byte the old behaviour, so `sheet_watcher.py` and any caller omitting
+  `player_proxy` are untouched. The run card names both addresses and
+  `pair_runs.json` records `player_proxy`. ⚠️ **The cap now bites twice as
+  early** — N addresses carry N/2 concurrent runs (8 on the current 16-line
+  pools), which is the point.
+- **If it comes back:** read the run card for which address each side used,
+  then check that one address — a seat failure is now attributable. If the
+  pool is short, `/run` is refused with "only N of M free and a run needs 2"
+  rather than quietly doubling up.
+
 ## 2026-12-19 — Evolution `Code 2021` is a per-ACCOUNT launch limit, NOT a blocked IP — and Lumina is cleared
 - **Seen as:** on a game launch, Evolution renders
   `Code 2021 — Technical Error Occurred… Please relaunch the game`, so the

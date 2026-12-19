@@ -2306,6 +2306,25 @@ one login from two contexts corrupts both hedges. `/pairs` tags running pairs;
 `asyncio.run_coroutine_threadsafe(bot.send_message(...), loop)` — the only
 thread→async bridge in the bot.
 
+### One exit IP per ID (`HEDGE_PROXY_FILE`)
+
+⚠️ **Since 2026-12-19 a `/run` takes TWO addresses, one per account** — the
+section below describes the one-per-run version it replaced, and everything
+in it still holds except the count. The reason: a `/run` is two logins
+seconds apart, and these sites count logins per exit IP, so one address per
+run was already at the measured limit before any retry. The operator's
+symptom was exactly that — **both IDs on one address, one side seats and the
+other does not.** `_pick_hedge_proxies()` returns `(banker, player, reason)`
+and `run_paired_hedge(..., player_proxy=...)` parses and bridges each side
+independently (two `stop_bridge` calls in the `finally`). The run card names
+both addresses and `pair_runs.json` records `player_proxy` beside `proxy`.
+**A pool of fewer than two lines falls back to the shared single address,
+byte for byte the old behaviour**, so `sheet_watcher.py` and any caller that
+omits `player_proxy` are unchanged. ⚠️ **The cap now bites twice as early:**
+N addresses carry **N/2** concurrent runs, not N — which is the point, since
+the old count lent each run two logins' worth of one address. With the
+current 16-line pools that is 8 concurrent runs per bot.
+
 ### One exit IP per `/run` (`HEDGE_PROXY_FILE`)
 
 A `/run` logs in TWICE (one account per side) through ONE address, and these

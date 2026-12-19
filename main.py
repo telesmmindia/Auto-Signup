@@ -5237,7 +5237,7 @@ def _now_iso():
 def run_paired_hedge(banker_creds, player_creds, amount, rounds,
                      site_url=None, category=None, tile_text=None,
                      progress=None, should_stop=None, proxy=None, browser=None,
-                     setup_progress=None, game=None):
+                     setup_progress=None, game=None, player_proxy=None):
     """Run up to `rounds` hedged rounds: the two accounts bet OPPOSITE sides of
     the same hand, `amount` each, on the SAME table, until `rounds` is reached
     OR either balance drops below `amount` OR a round goes unhedged (partial)
@@ -5264,9 +5264,19 @@ def run_paired_hedge(banker_creds, player_creds, amount, rounds,
     chatter stays out of the chat while round results still land there.
     `should_stop()` (optional)
     returns True to stop after the current round. `proxy` (optional raw string)
-    routes BOTH accounts' contexts through the same exit IP -- required when the
+    routes an account's context through a given exit IP -- required when the
     box running the bot has a datacenter IP that the site's WAF 403-blocks
     (login just returns a "Forbidden" page otherwise).
+
+    `player_proxy` (optional raw string) gives the Player side its OWN exit IP.
+    Omitted, both sides share `proxy` exactly as before. These sites block
+    LOGINS per exit IP, and a /run is two logins seconds apart, so one address
+    per run was already at the measured limit before any retry: the observed
+    symptom is one side seating and the other failing on the same address
+    (operator, 2026-12-19). One address per ID halves the per-IP login rate
+    and makes a seat failure attributable to a single address. Each proxy is
+    parsed and (for SOCKS5-auth) bridged independently, so the two may be
+    different protocols; both bridges are stopped in the `finally`.
 
     `browser`, if given, is a pre-launched browser the Banker side reuses (runs
     on the calling thread, no extra thread spun up) -- kept only so a caller
@@ -5308,6 +5318,7 @@ def run_paired_hedge(banker_creds, player_creds, amount, rounds,
                "final_balance": {"banker": None, "player": None}}
 
     ctx_b = ctx_p = gp_b = gp_p = fr_b = fr_p = bridge_proc = None
+    player_bridge_proc = None
     # The Player side gets its own temporary browser + single-worker thread so
     # its login + table-join runs concurrently with the Banker side (which
     # either reuses a caller-supplied `browser` on the calling thread, or --
@@ -5327,9 +5338,10 @@ def run_paired_hedge(banker_creds, player_creds, amount, rounds,
                 summary["stop_reason"] = "setup_failed"
                 summary["messages"].append(f"Failed to launch Banker browser: {e}")
                 return summary
-        # Both accounts share one exit IP: parse + (for SOCKS5-auth) bridge the
-        # proxy once, then hand the same proxy_conf to both contexts. stop_bridge
-        # runs in the finally so the local pproxy subprocess never leaks.
+        # One exit IP per SIDE when the caller gave two, else both share one
+        # exactly as before. Each is parsed and (for SOCKS5-auth) bridged on
+        # its own; stop_bridge runs in the finally for both so neither local
+        # pproxy subprocess leaks.
         proxy_conf = parse_proxy(proxy) if proxy else None
         try:
             proxy_conf, bridge_proc = maybe_bridge_proxy(proxy_conf)
@@ -5337,13 +5349,25 @@ def run_paired_hedge(banker_creds, player_creds, amount, rounds,
             summary["stop_reason"] = "setup_failed"
             summary["messages"].append(f"Proxy bridge failed to start: {e}")
             return summary
+        if player_proxy and player_proxy != proxy:
+            p_proxy = player_proxy
+            p_conf = parse_proxy(player_proxy)
+            try:
+                p_conf, player_bridge_proc = maybe_bridge_proxy(p_conf)
+            except RuntimeError as e:
+                summary["stop_reason"] = "setup_failed"
+                summary["messages"].append(
+                    f"{game.side_b_label} proxy bridge failed to start: {e}")
+                return summary
+        else:
+            p_proxy, p_conf = proxy, proxy_conf
         try:
             player_pw, player_browser = player_exec.submit(_launch_pw_browser).result()
             player_fut = player_exec.submit(
                 _open_table_with_retry, player_browser, player_creds, site_url,
                 category, tile_text, game.side_b_label, setup_progress,
-                proxy_conf=proxy_conf, should_stop=should_stop, game=game,
-                proxy=proxy)
+                proxy_conf=p_conf, should_stop=should_stop, game=game,
+                proxy=p_proxy)
             try:
                 banker_open = _open_table_with_retry(
                     browser, banker_creds, site_url, category, tile_text,
@@ -6122,6 +6146,7 @@ def run_paired_hedge(banker_creds, player_creds, amount, rounds,
             pass
         player_exec.shutdown(wait=True)
         stop_bridge(bridge_proc)
+        stop_bridge(player_bridge_proc)
 
 
 def _screenshot_pair(gp_b, gp_p, summary, tag, player_exec):

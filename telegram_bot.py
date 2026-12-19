@@ -384,6 +384,41 @@ def _load_hedge_proxies():
     return [ln for ln in lines if ln and not ln.startswith("#")]
 
 
+def _pick_hedge_proxies():
+    """Pick ONE address per SIDE for a new run: (banker, player, reason).
+
+    A /run is two logins seconds apart, and these sites count logins per exit
+    IP -- so one address per run was already at the measured limit before any
+    retry, and the operator's symptom (2026-12-19) was exactly that: with both
+    IDs on one address, one side seats and the other does not. One address per
+    ID halves the per-IP login rate for a run and makes a seat failure point
+    at a single address.
+
+    With fewer than two addresses in the pool (or no pool at all) both sides
+    share one, which is the pre-2026-12-19 behaviour byte for byte. Note the
+    cap therefore bites twice as early: N addresses now carry N/2 concurrent
+    runs, not N. That is the point -- the old count was lending each run two
+    logins' worth of one address.
+
+    Returns (banker_proxy, player_proxy, None) on success and
+    (None, None, reason) when the pool cannot feed another run."""
+    pool = _load_hedge_proxies()
+    if len(pool) < 2:
+        one, why = _pick_hedge_proxy()
+        return (None, None, why) if why else (one, one, None)
+    in_use = {}
+    for rec in _active_runs.values():
+        for raw in rec.get("proxies") or ([rec["proxy"]] if rec.get("proxy") else []):
+            in_use[raw] = in_use.get(raw, 0) + 1
+    free = [p for p in pool if in_use.get(p, 0) < HEDGE_RUNS_PER_PROXY]
+    if len(free) < 2:
+        return None, None, (
+            f"only {len(free)} of {len(pool)} proxy address(es) are free and a "
+            f"run needs 2 (one per ID), at {HEDGE_RUNS_PER_PROXY} run(s) each")
+    free.sort(key=lambda p: (in_use.get(p, 0), pool.index(p)))
+    return free[0], free[1], None
+
+
 def _pick_hedge_proxy():
     """Pick the least-busy address for a new run, or None if all are at cap.
 
@@ -401,8 +436,7 @@ def _pick_hedge_proxy():
         return global_settings.get("proxy"), None
     in_use = {}
     for rec in _active_runs.values():
-        raw = rec.get("proxy")
-        if raw:
+        for raw in rec.get("proxies") or ([rec["proxy"]] if rec.get("proxy") else []):
             in_use[raw] = in_use.get(raw, 0) + 1
     free = [p for p in pool if in_use.get(p, 0) < HEDGE_RUNS_PER_PROXY]
     if not free:
@@ -2882,7 +2916,7 @@ async def mines_runlog_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # --- Paired-account hedge betting (create pairs, run opposite-side bets) ---
 
 def _blocking_run_pair(loop, bot, chat_id, pid, banker_creds, player_creds, amount, rounds,
-                      stop_event, proxy=None):
+                      stop_event, proxy=None, player_proxy=None):
     """Runs on _run_executor -- one worker thread per concurrent /run, fully
     independent of _pw_executors/slot 0 and of every other concurrent run.
     Drives main.run_paired_hedge with browser=None, so it launches its OWN
@@ -2913,9 +2947,11 @@ def _blocking_run_pair(loop, bot, chat_id, pid, banker_creds, player_creds, amou
             banker_creds, player_creds, amount, rounds,
             site_url=BOT_SITE_URL, progress=progress, setup_progress=setup_progress,
             should_stop=stop_event.is_set,
-            # The address is chosen per RUN by _pick_hedge_proxy(), not read
-            # here, so two concurrent runs cannot land on one IP.
-            proxy=proxy, game=RUN_GAME)
+            # The addresses are chosen per RUN by _pick_hedge_proxies(), not
+            # read here, so two concurrent runs cannot land on one IP -- and
+            # within a run each ID gets its own, so a /run is one login per
+            # address instead of two.
+            proxy=proxy, player_proxy=player_proxy, game=RUN_GAME)
     except PWError as e:
         return {"ok": False, "rounds_done": 0, "requested_rounds": rounds,
                 "stop_reason": "playwright_error",
@@ -3051,7 +3087,7 @@ async def run_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # Pick this run's exit IP BEFORE it is registered as active, so the pool
     # is chosen against the runs actually in flight and this run cannot see
     # itself. Refused here rather than queued: a turned-away /run says why.
-    raw_proxy, why_not = _pick_hedge_proxy()
+    raw_proxy, raw_player_proxy, why_not = _pick_hedge_proxies()
     if why_not:
         await update.message.reply_text(
             f"Not starting pair #{pid}: {why_not}.\n\n"
@@ -3064,9 +3100,16 @@ async def run_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     stop_event = threading.Event()
     _active_runs[pid] = {"stop_event": stop_event, "banker": banker_user,
-                         "player": player_user, "proxy": raw_proxy}
-    proxy_line = (f"🌐 Proxy   {html.escape(mask_proxy_display(raw_proxy))}"
-                  if raw_proxy else "🌐 Proxy   none (direct connection)")
+                         "player": player_user, "proxy": raw_proxy,
+                         "proxies": [p for p in {raw_proxy, raw_player_proxy} if p]}
+    if not raw_proxy:
+        proxy_line = "🌐 Proxy   none (direct connection)"
+    elif raw_player_proxy and raw_player_proxy != raw_proxy:
+        proxy_line = (
+            f"🌐 {RUN_GAME.side_a_label}  {html.escape(mask_proxy_display(raw_proxy))}\n"
+            f"🌐 {RUN_GAME.side_b_label}  {html.escape(mask_proxy_display(raw_player_proxy))}")
+    else:
+        proxy_line = f"🌐 Proxy   {html.escape(mask_proxy_display(raw_proxy))}"
     await update.message.reply_text(
         f"🎰 <b>Run started · Pair #{pid}</b>\n"
         f"━━━━━━━━━━━━━━\n"
@@ -3083,7 +3126,7 @@ async def run_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         summary = await loop.run_in_executor(
             _run_executor, _blocking_run_pair, loop, context.bot,
             update.effective_chat.id, pid, rec["banker"], rec["player"], amount, rounds,
-            stop_event, raw_proxy)
+            stop_event, raw_proxy, raw_player_proxy)
     finally:
         _active_runs.pop(pid, None)
 
@@ -3105,6 +3148,11 @@ async def run_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         # almost always about the ADDRESS, and without this the only way to
         # tell which run used which IP was to read the bot log by timestamp.
         "proxy": _proxy_label(raw_proxy) if raw_proxy else None,
+        # The Player side's own address (2026-12-19: one exit IP per ID).
+        # None when both sides shared one, i.e. a pool of fewer than two.
+        "player_proxy": (_proxy_label(raw_player_proxy)
+                         if raw_player_proxy and raw_player_proxy != raw_proxy
+                         else None),
         "started_at": summary.get("started_at"),
         "ended_at": summary.get("ended_at"),
         "start_balance": summary.get("start_balance", {}),
