@@ -26,7 +26,7 @@ Template:
 
 ---
 
-## 2026-12-19 — starexch Stock Market: Evolution refuses ~88% of seat attempts, and it is NOT the proxy
+## 2026-12-19 — starexch Stock Market: Evolution refuses ~88% of seat attempts — site-side, NOT the proxy (funcrash passes on the same address)
 - **Seen as:** `RuntimeError: game tab opened but its UI frame never loaded for
   <user>` and `RuntimeError: Stock Market opened but its frame never appeared
   (for <user>)`, from `verify_stockmarket.py --url https://starexch555.com`.
@@ -48,12 +48,17 @@ Template:
   ~10 days old, not new.
 - **Seen before?** yes — 2026-12-11 (7 of 10 starexch addresses refused),
   2026-12-10, and the 12-03…12-08 Evolution freeze entries.
-- **Fix:** none yet. ⚠️ **Do NOT buy proxies to fix this.** The operator was
-  about to order 16 more; the failure is not address-specific, so more
-  addresses would buy more addresses that work ~12% of the time. The open
-  question is whether this is starexch-specific: run `verify_baccarat.py`
-  through the SAME proxy on funcrash/winclash. Opens reliably there → the
-  proxies are fine and this is a starexch/Evolution problem no purchase fixes.
+- **Fix:** none needed on the proxy side. ⚠️ **Do NOT buy proxies to fix this.**
+  The operator was about to order 16 more; the purchase was called off.
+  **ANSWERED the same day by a cross-site check:** `verify_baccarat.py` through
+  the SAME address `43.247.29.58` on **funcrash PASSED** — balance read, chip
+  rail `100/500/2500/10000/50000/100000`, both bet spots, **2 betting windows
+  cycling in 60s**, and its AWS WAF cleared via CapSolver (so CapSolver CAN
+  connect through the new Geonix, unlike the old `.154`/`.222`, INCIDENTS
+  2026-12-09). playcric365 through the same address failed to open Baccarat A,
+  but that account's balance was not read, so it is unresolved rather than a
+  second site confirmed broken. **A proxy that deals a clean Evolution table on
+  funcrash is not a broken proxy — the variable is the SITE.**
 - **Method lessons, both of which produced a WRONG answer first:**
   - **Test a proxy with `curl -x`, not Python urllib.** A urllib sweep called
     `103.250.113.154` and `103.25.1.36` dead on `400 Bad Request`; curl reached
