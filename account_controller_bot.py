@@ -72,6 +72,7 @@ load_dotenv(_env_file, override=True)
 
 from telegram import Update, BotCommand
 from telegram.constants import ParseMode
+from telegram.error import NetworkError, TimedOut, RetryAfter, Forbidden
 from telegram.ext import (
     Application,
     CommandHandler,
@@ -2181,6 +2182,59 @@ async def _post_shutdown(app):
     log.info("all accounts disconnected.")
 
 
+async def on_error(update, context):
+    """Catch anything a handler raises, so a failure is logged with its
+    traceback and the person who typed the command is told.
+
+    Until 2026-12-19 no error handler was registered at all, so every failure
+    printed `No error handlers are registered, logging exception.` and the
+    chat got **silence** -- a command that blew up looked exactly like a
+    command the bot had ignored. That is how the 18:57 network fault read on
+    the day the bot went quiet (INCIDENTS 2026-12-19).
+
+    Two rules matter here:
+
+    * **This must never raise.** An error handler that fails is reported by
+      another error handler; everything below is wrapped.
+    * **A transport fault is not a bug and gets no chat message.** A
+      NetworkError/TimedOut is Telegram's connection dropping -- the reply
+      would very likely fail the same way, and PTB retries the call itself.
+      Log it at WARNING and stop. Only a real exception earns a chat line.
+    """
+    err = context.error
+    try:
+        if isinstance(err, (NetworkError, TimedOut)):
+            # Transport, not logic. Noisy if it hits a burst of updates, so no
+            # traceback and no chat message -- the retry loop handles it.
+            log.warning("network error while handling an update: %r", err)
+            return
+        if isinstance(err, RetryAfter):
+            log.warning("Telegram rate limit: retry after %ss", getattr(err, "retry_after", "?"))
+            return
+        log.error("unhandled exception while handling an update", exc_info=err)
+    except Exception:  # pragma: no cover -- logging must not take the bot down
+        pass
+
+    # Tell whoever typed it. Best effort: if this send fails too, swallow it,
+    # or we are back to an error inside the error handler.
+    try:
+        if isinstance(update, Update) and update.effective_message is not None:
+            if isinstance(err, Forbidden):
+                return  # blocked us / left the chat -- nowhere to reply
+            name = type(err).__name__ if err else "error"
+            detail = _esc(str(err))[:300] if err else ""
+            await update.effective_message.reply_text(
+                f"⚠️ That command failed: <b>{_esc(name)}</b>"
+                + (f"\n<code>{detail}</code>" if detail else "")
+                + "\n\nThe full traceback is in the bot log. Nothing was "
+                  "retried automatically — send the command again if it "
+                  "should have worked.",
+                parse_mode=ParseMode.HTML,
+            )
+    except Exception as e:
+        log.warning("could not report the error to the chat: %r", e)
+
+
 def main():
     if not BOT_TOKEN:
         sys.exit("TELEGRAM_BOT_TOKEN is not set (check your --env file).")
@@ -2236,6 +2290,10 @@ def main():
     app.add_handler(CommandHandler("revoked", cmd_revoked))
     # free text / media that isn't a command feeds the active conversation step
     app.add_handler(MessageHandler(~filters.COMMAND, on_message))
+
+    # Registered LAST so it covers every handler above. Without it PTB logs
+    # "No error handlers are registered" and the chat gets nothing at all.
+    app.add_error_handler(on_error)
 
     log.info("Account controller bot starting (db=%s).", DB_PATH)
     app.run_polling(allowed_updates=Update.ALL_TYPES)

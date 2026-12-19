@@ -60,8 +60,38 @@ Template:
   one's timestamp** — a bot that is polling 200 OK but has sent nothing for
   an hour is this fault, not a network or Telegram problem, and only a
   restart clears it. Use `kill -9`, not `kill`. Two things worth fixing if it
-  recurs: the app has **no error handler registered** at all (hence "No error
-  handlers are registered"), and the keepalive job ignores shutdown.
+  recurs: ~~the app has **no error handler registered** at all (hence "No error
+  handlers are registered")~~ — **fixed the same day, see below** — and the
+  keepalive job ignores shutdown (**still open**).
+
+## 2026-12-19 — account controller bot: a failed command replied with silence
+- **Seen as:** `ERROR | No error handlers are registered, logging exception.`
+  in `account_controller_bot.log`, and **nothing at all in the chat**. A
+  command that raised looked identical to a command the bot had ignored,
+  which is exactly how the 18:57 fault read on the day it went quiet (entry
+  above). Two older examples: 2026-12-17 18:42 and 2026-12-18 19:53, both
+  `httpx.ReadError` raised from `cmd_addaccount` while *sending* its reply.
+- **Cause:** `main()` registered every `CommandHandler` and the
+  `MessageHandler` but never called `app.add_error_handler(...)`, so
+  python-telegram-bot had nowhere to send an exception except the log.
+- **Seen before?** no — but it hid the three faults listed above.
+- **Fix:** `on_error()` + `app.add_error_handler(on_error)`, registered last
+  so it covers every handler. It logs the traceback (`exc_info=err`) and
+  replies in the chat naming the exception type and its first 300 chars.
+  Two deliberate exceptions, so it cannot make things worse:
+  - **`NetworkError`/`TimedOut` get no chat message**, only a WARNING. They
+    are the connection dropping, not a bug: the reply would very likely fail
+    the same way, and PTB retries the call itself. `RetryAfter` likewise.
+  - **The handler never raises.** Both halves are wrapped — an error handler
+    that fails is just reported to another error handler. `Forbidden` returns
+    early (blocked, or we were removed from the chat: nowhere to reply).
+  VPS patched in place with assertions + compile-rollback, backup
+  `account_controller_bot.py.bak-errhandler`; restarted 20:56.
+- **If it comes back:** if "No error handlers are registered" ever prints
+  again, the registration was lost — check `add_error_handler` is still the
+  last line before `run_polling`. A chat message reading
+  `⚠️ That command failed: <Type>` is the handler **working**; the traceback
+  for it is in the log.
 - **Unrelated but noticed, and FIXED the same day (see the entry below):** the
   keepalive re-checked the same **10 dead accounts** (labels
   8/13/15/16/22/24/25/26/27/28, db ids 1131-1152) every ~70s forever, each
