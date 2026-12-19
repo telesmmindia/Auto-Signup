@@ -693,6 +693,40 @@ with the ids re-read rather than a new mapping:
   files. Signups: `.env.funcrash.signup.example` → `BOT_MODE=signup`, its own
   admins/settings/admin_phones files, `CAPSOLVER_API_KEY` required.
 
+**playkaro365** — added 2026-12-19, signup only. The same "rjm"/jeet
+white-label as winclash and funcrash, and **checked rather than inherited**
+(the playinmatch lesson): `/join-now` carries `#userName`/`#email`/
+`#password`/`#mobileNumber`/`#signUpButton`, the register handler's own
+`params` are winclash's six (`user_name`/`mobile_number`/
+`confirm_password`), the OTP is one `input.signup_verify_otp` (maxlength 6)
+and `#confirmSignupOtpBtn_` POSTs `/api2/v2/confirmSignupOtp`, re-clicking
+register on `statusCode 251` — so `otp_mode="single"` and
+`http_otp_flow="confirm_otp"`. Statuses 205 / 1, with no `message_class`, so
+they are listed explicitly. The btag route is winclash's (`/?btag=` → 302
+`/setcookie` → cookie), hence `tracking_cookie="btag"`.
+- There is a `#fullName` input winclash lacks, and it is **inert** — the
+  handler's `full_name:` line is commented out, so the site never sends it.
+  Don't add it to the payload.
+- ⚠️ **Its AWS WAF read as absent on the first fetch.** A cold
+  `requests.Session` got Apache, 200, the real pages and an app-level
+  register refusal; after ~8 rapid requests the same GET answered
+  `awselb/2.0` + `x-amzn-waf-action: challenge` with the empty-202 / 2407-byte
+  `gokuProps` pair. So `waf_on_navigation=True` and **`CAPSOLVER_API_KEY` is
+  required** (INCIDENTS 2026-12-19). A clean IP proves nothing about this
+  wall.
+- `supports_http_fast=True`. **Verified through the engine's own code, no
+  account created:** `--no-submit` cleared the wall and filled the form in
+  33.5s; `http_fetch_csrf()` got the token in 6.2s with `btag` and
+  `aws-waf-token` both landing, and `http_register_call()` reached the site's
+  own validator. **Not verified: anything past the SMS** — the 205, the
+  confirm round trip and the second register POST are coded from the site's
+  JS. Do one `/newacc` on a real number and check `accounts.db` first.
+- `supports_login`/`supports_casino` stay **False**: the login markup
+  (`button.clsLoginClick`/`#user_login`/`#pass_eye_user`/`button.btnLogin`)
+  and `.casinoLink` tiles are present but have never been driven here.
+- Config: `.env.playkaro365.signup.example`. Per-IP signup limits are
+  unmeasured on this site — read the refusals before setting `/proxycap`.
+
 ### funcrash's Mines: wagering with no risk and no reveal (`BOT_MODE=mines`)
 
 Added 2026-10-30 for a client who wants **turnover, not winnings**. A phone

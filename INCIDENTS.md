@@ -26,10 +26,58 @@ Template:
 
 ---
 
+## 2026-12-19 — playkaro365: a new site read as "no WAF" on the first fetch
+- **Seen as:** adding a signup bot for playkaro365.com. A cold
+  `requests.Session` was served normally — Apache 2.4.41, 200, the real
+  307KB homepage and 173KB `/join-now`, a csrf meta tag, and a
+  `POST /sign-up` answered by the app's own validator
+  (`{"status":0,"msg":"Password cannot be same as username"}`). Written up
+  as "THERE IS NO WAF, CAPSOLVER_API_KEY is NOT needed". Minutes later the
+  engine's own `http_fetch_csrf()` failed with **"csrf-token meta tag not
+  found on the signup page response (site markup may have changed)"** — the
+  page was answering **202 with an empty body**.
+- **Cause:** the site has winclash's AWS WAF after all, and **the wall is
+  behavioural** — it only started answering after ~8 rapid requests. Both
+  documented signatures were then intact: `server: awselb/2.0` +
+  `x-amzn-waf-action: challenge`, an XHR-shaped GET getting 202 and an empty
+  body, a navigation-shaped one getting the 2407-byte `gokuProps`
+  interstitial. The error message points at the site's markup, which is the
+  wrong place to look.
+- **Seen before?** yes — the same empty-202 trap is in CLAUDE.md's
+  "winclash over plain HTTP" section (2026-09-01), and the mirror-image
+  mistake (`supports_http_fast=False` because "it's behind the WAF") was
+  corrected there too. A clean fetch and a blocked fetch each prove only
+  what they sampled.
+- **Fix:** `sites/playkaro365.py` ships `waf_on_navigation=True` and the env
+  example requires `CAPSOLVER_API_KEY`. Re-verified through the engine's own
+  code: csrf in 6.2s with `aws-waf-token` and `btag` cookies both landing,
+  register POST reaching the app validator, and `main.py --no-submit`
+  filling the form in 33.5s.
+- **If it comes back:** a bare `csrf-token meta tag not found` on this family
+  is the WAF, not the markup — check `r.status_code` and
+  `r.headers['x-amzn-waf-action']` before touching a selector. And never
+  conclude "no WAF" from a cold IP; drive the engine's own path a few times.
+
 ## 2026-12-19 — hedge runs: one exit IP per ID, not per run
 - **Seen as:** operator — "if both ids log in via same proxy one opens another
   one doesn't". In the logs that is a `setup_failed` naming one side only,
   while the other side seated fine on the same address moments earlier.
+- **Verified live the same day, one round on starexch Stock Market, pair #7
+  (no money moved — it stopped at setup, before any bet):**
+  `UP 103.250.113.191 / DOWN 43.247.30.207`, two distinct addresses as
+  designed. **The DOWN side reached `✅ Table ready`; the UP side failed all
+  4 attempts** ("Stock Market opened but its frame never appeared", then
+  "game tab opened but its UI frame never loaded" ×3). That is the operator's
+  symptom reproduced — and, for the first time, **attributable**: one address
+  seated and the other did not, in the same run, minutes apart. Note the DOWN
+  side seating at all beats this bot's whole recorded history (every prior
+  run: `setup_failed`, 0 rounds).
+  ⚠️ **Not yet separated: address vs ACCOUNT.** The failing side was
+  `8178301264`, the same account that failed at 14:02, and it spent 4 more
+  launches here — which the per-account launch limit (entry below) predicts
+  would refuse it regardless of address. The next test is the same pair with
+  the two addresses **swapped**: if the failure follows the account it is the
+  limit, if it stays on the address it is the address.
 - **Cause:** a `/run` is **two logins seconds apart** and these sites count
   logins per exit IP, so one address per run was already at the measured
   limit before any retry. `HEDGE_PROXY_FILE` was rationing runs, not logins.
