@@ -26,6 +26,51 @@ Template:
 
 ---
 
+## 2026-12-19 — Evolution `Code 2021` is a per-ACCOUNT launch limit, NOT a blocked IP — and Lumina is cleared
+- **Seen as:** on a game launch, Evolution renders
+  `Code 2021 — Technical Error Occurred… Please relaunch the game`, so the
+  seat fails. For ten days this was read as "that proxy is blocked by
+  Evolution", which is how the Lumina `51.x` range came to be written off
+  (INCIDENTS 2026-12-03…12-08) and why Geonix was bought.
+- **Cause: the ACCOUNT, not the address.** Measured on funcrash with the
+  account held constant (`Mulchand6356`) and only the proxy varied:
+
+  | time | proxy | result |
+  |---|---|---|
+  | 11:53 | `43.247.29.58` (Geonix) | **PASS** |
+  | 13:27 | `51.146.1.77` (**Lumina**) | **PASS**, 1 window in 45s, cycling |
+  | 13:31 | `51.146.3.8` (Lumina) | Code 2021 |
+  | 13:34 | `51.194.232.95` (Lumina) | Code 2021 |
+  | 13:38 | `43.247.29.58` **control** | **Code 2021** |
+
+  The control is the whole proof: the very address that dealt a clean table
+  two hours earlier refused once the account had launched ~2 games. So the
+  limit counts **launches per account**, and every "this IP is blocked"
+  reading from a sweep that reused one account was measuring the account.
+- **Seen before?** yes, misread each time — 2026-12-11, 12-10, 12-08, 12-03.
+  It also explains the unstable pass/fail in the starexch entry below, where
+  every address both passed and failed.
+- **Fix:** no code change. Two consequences:
+  - **The Lumina `51.x` addresses are NOT blocked** and go back into the
+    pools — 6 addresses recovered.
+  - **A proxy sweep must use a FRESH account per attempt**, or ~2 attempts in
+    it are real and the rest measure the throttle. This is the third
+    test-design trap in two days (see the lessons in the entry below).
+- **Rollout the same day:** 10 new Geonix (all alive 3/3 by `curl -x`,
+  `proxy:false hosting:false`, Mumbai/New Delhi) + the 6 Lumina = **16 live
+  addresses**. Rewrote `proxies.geonix.txt`, `proxies.residential.txt`, all
+  nine `proxies.hedge.*.txt` (16 lines each, rotated so no two bots open on
+  the same address; `43.247.29.58` leads funcrash/winclash because CapSolver
+  can connect through it), 7 `bot_settings*.json` whose main proxy was dead,
+  and `.env.starexch.tournament` / `.env.tournament.khelofun`. Backups in
+  `~/backups/proxy-rollout-20261219`. Restarted the 5 bots that needed it
+  (cricmatch/winclash/funcrash baccarat, both tournament watchers) — all
+  logged `Application started` / `Watching I1 every 20s` at 13:53-13:54.
+- **If it comes back:** check `Code 2021` against a **different** account
+  before blaming the proxy. Roughly 2 launches per account, then wait
+  ~30-60 min. Nothing in the pools is to be deleted on the strength of a
+  one-account sweep again.
+
 ## 2026-12-19 — starexch Stock Market: Evolution refuses ~88% of seat attempts — site-side, NOT the proxy (funcrash passes on the same address)
 - **Seen as:** `RuntimeError: game tab opened but its UI frame never loaded for
   <user>` and `RuntimeError: Stock Market opened but its frame never appeared
