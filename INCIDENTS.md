@@ -26,6 +26,48 @@ Template:
 
 ---
 
+## 2026-12-19 — account controller bot: answers nothing, but the process is alive
+- **Seen as:** operator: "the bot freezed i guess". `/addaccount` sent at
+  18:59 got no reply at all — no error in chat, no "unknown command", nothing.
+  The process was up (19.5h old, 0.7% CPU) and `account_controller_bot.log`
+  was still filling with `getUpdates "HTTP/1.1 200 OK"` every 10s.
+- **Cause:** **polling kept working while the update side stopped.** The tell
+  is in the log and nowhere else: **the last `sendMessage` of any kind was at
+  18:56:29**, ~1.5h before the complaint, while `getUpdates` kept answering
+  200 throughout. So the bot was still *fetching* updates and no longer
+  *acting* on them. The last thing logged before it went quiet was
+  `ERROR | No error handlers are registered, logging exception.` at 18:57:18 —
+  `httpx.ReadError` raised inside `telegram.ext._utils.networkloop
+  .network_retry_loop` → `_updater.polling_action_cb` → `get_updates`, i.e.
+  **the updater's own loop**, not a command handler (no
+  `account_controller_bot.py` frame anywhere in that traceback). Polling
+  recovered; the consumer did not. A handler never ran, which is why
+  `/addaccount` left no trace — grep found `cmd_addaccount` only in two OLD
+  tracebacks (2026-12-17 18:42, 2026-12-18 19:53), both the same
+  `httpx.ReadError` while *sending* a reply.
+- **Seen before?** The `httpx.ReadError` has (those two dates, same bot) — but
+  there it killed one reply and the bot carried on. A silent total stop is new.
+- **Fix:** restart. `kill` alone was **not enough**: it logged
+  `Application is stopping. This might take a moment.` at 20:32:18 and then
+  the **keepalive loop kept logging for 2+ more minutes**, so the graceful
+  shutdown never completed — that loop does not check the stop flag.
+  `kill -9` on the python pid; `run_controller.sh` is a `while true` wrapper
+  so it came back by itself in 3s. Back up 20:35:05, `Application started`,
+  0 errors and 0 tracebacks since, reconnecting 460 accounts gradually
+  (batch 10, 3s gap, 45s pause ≈ an hour to finish — it answers commands
+  immediately, it does not wait for that).
+- **If it comes back:** `grep -c sendMessage` the log and look at the **last
+  one's timestamp** — a bot that is polling 200 OK but has sent nothing for
+  an hour is this fault, not a network or Telegram problem, and only a
+  restart clears it. Use `kill -9`, not `kill`. Two things worth fixing if it
+  recurs: the app has **no error handler registered** at all (hence "No error
+  handlers are registered"), and the keepalive job ignores shutdown.
+- **Unrelated but noticed:** the keepalive re-checks the same **10 dead
+  accounts** (ids 8/13/15/16/22/24/25/26/27/28) every ~70s forever, each
+  logging `is no longer authorized (logged out or session revoked) -- remove
+  and re-add it`. That is most of why the log is **65 MB**. Either drop them
+  or stop re-checking a revoked session.
+
 ## 2026-12-19 — playkaro365: a new site read as "no WAF" on the first fetch
 - **Seen as:** adding a signup bot for playkaro365.com. A cold
   `requests.Session` was served normally — Apache 2.4.41, 200, the real
