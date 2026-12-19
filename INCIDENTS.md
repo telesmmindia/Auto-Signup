@@ -26,6 +26,51 @@ Template:
 
 ---
 
+## 2026-12-19 — starexch Stock Market: Evolution refuses ~88% of seat attempts, and it is NOT the proxy
+- **Seen as:** `RuntimeError: game tab opened but its UI frame never loaded for
+  <user>` and `RuntimeError: Stock Market opened but its frame never appeared
+  (for <user>)`, from `verify_stockmarket.py --url https://starexch555.com`.
+  Same two errors the live bot's `setup_failed` runs produce.
+- **Cause: not established, and the point of this entry is what it is NOT.**
+  16 read-only seat attempts across 4 Geonix proxies + 1 Lumina and 7 accounts:
+  **2 passed (~12%), and neither reproduced on retest.** The two passes were on
+  *different* addresses (`103.25.1.36` once, `43.247.29.58` once), and each of
+  those failed when tried again. Ruled out one at a time:
+  - **Account balance** — a fresh `shivanshrao4537` holding **₹5,452** (read
+    live, `ok=True`) failed on both the "good" proxies.
+  - **Account login freshness** — same account, first login of the run, failed.
+  - **The box** — 32 cores at load 6.5 (~20%), 117 GB free, the 95 chrome
+    processes idle. NOT the 2026-08-23 "30 browsers is a self-inflicted
+    outage" fault, despite the identical error text.
+  - **A specific address** — every address both passed and failed.
+  This matches the 2026-12-11 entry's own conclusion ("same address, different
+  answer per site and per day — snapshots, not verdicts"), so the state is
+  ~10 days old, not new.
+- **Seen before?** yes — 2026-12-11 (7 of 10 starexch addresses refused),
+  2026-12-10, and the 12-03…12-08 Evolution freeze entries.
+- **Fix:** none yet. ⚠️ **Do NOT buy proxies to fix this.** The operator was
+  about to order 16 more; the failure is not address-specific, so more
+  addresses would buy more addresses that work ~12% of the time. The open
+  question is whether this is starexch-specific: run `verify_baccarat.py`
+  through the SAME proxy on funcrash/winclash. Opens reliably there → the
+  proxies are fine and this is a starexch/Evolution problem no purchase fixes.
+- **Method lessons, both of which produced a WRONG answer first:**
+  - **Test a proxy with `curl -x`, not Python urllib.** A urllib sweep called
+    `103.250.113.154` and `103.25.1.36` dead on `400 Bad Request`; curl reached
+    both first try, 3/3. The `407`s on the old Geonix were real, but a urllib
+    "dead" verdict is not evidence. (The old six ARE dead — plan lapsed.)
+  - **Vary ONE thing.** Run 1 used one account for 5 rapid logins and
+    throttled it (`the site dropped <user>'s login session right after
+    login`); run 2 gave each proxy a different account and so varied
+    *balance* instead (₹15–₹2,197) — the only funded one was the only pass,
+    which looked like proof and was not. Hold the account constant AND fresh
+    AND funded, or the result is unreadable.
+- **If it comes back:** check `proxies.hedge.starexch.stockmarket.txt` is
+  current (its 2026-12-17 note had two entries backwards — `43.247.29.58`
+  commented out as dead while alive, `103.153.208.14` left in while dead;
+  corrected 2026-12-19, backup `~/backups/geonix-20261219/`), then do the
+  cross-site check before touching anything else.
+
 ## 2026-12-18 — "wager bots not working": one dead gameplay bot, the rest were fine
 - **Seen as:** operator reported the wager bots were not working. Every gameplay
   and stockmarket pane showed only `WARNING Transient Telegram network error
