@@ -62,11 +62,44 @@ Template:
   restart clears it. Use `kill -9`, not `kill`. Two things worth fixing if it
   recurs: the app has **no error handler registered** at all (hence "No error
   handlers are registered"), and the keepalive job ignores shutdown.
-- **Unrelated but noticed:** the keepalive re-checks the same **10 dead
-  accounts** (ids 8/13/15/16/22/24/25/26/27/28) every ~70s forever, each
+- **Unrelated but noticed, and FIXED the same day (see the entry below):** the
+  keepalive re-checked the same **10 dead accounts** (labels
+  8/13/15/16/22/24/25/26/27/28, db ids 1131-1152) every ~70s forever, each
   logging `is no longer authorized (logged out or session revoked) -- remove
-  and re-add it`. That is most of why the log is **65 MB**. Either drop them
-  or stop re-checking a revoked session.
+  and re-add it`. That is most of why the log is **65 MB**.
+
+## 2026-12-19 — account controller bot: the keepalive retried dead sessions forever
+- **Seen as:** `account_controller_bot.log` growing to **65 MB**, almost all of
+  it `keepalive: account <id> failed: account '<label>' is no longer authorized
+  (logged out or session revoked) -- remove and re-add it` for the **same 10
+  accounts**, every ~70s, indefinitely.
+- **Cause:** `ensure_client()` raises when `is_user_authorized()` is False, and
+  `keepalive_loop()` caught that, logged it, and **tried the same account again
+  on the next pass**. A revoked session cannot heal — the account can only come
+  back by being logged in again — so every retry was certain to fail. Nothing
+  recorded the fact, so nothing could skip it.
+- **Seen before?** no.
+- **Fix:** a `revoked` column on `accounts` (migration mirrors the `frozen`
+  one). `ensure_client()` sets it when Telegram says the session is dead;
+  `keepalive_loop()` and `connect_all_accounts()` skip a revoked row. New
+  `/revoked` lists them (💀 in `/accounts` too) and `/revoked clear` un-marks
+  them for one more attempt, so a false positive needs no DB surgery.
+  **Nothing is deleted** — the row keeps the label/phone/user id you need to
+  re-add it, and `/removeaccount` is still how you drop one.
+  - `revoked` is deliberately **not** merged into `frozen`: frozen is a choice
+    and `/unfreeze` reverses it; revoked is an observed fact about the session,
+    and making `/unfreeze` look like it could resurrect a dead login would be
+    worse than a second column.
+  - The VPS copy of `account_controller_bot.py` is **ahead/behind the repo in
+    other places** (it lacks the desktop-session import work), so it was
+    **patched in place** with per-edit `count == 1` assertions + compile-with-
+    rollback, never overwritten — same rule as `telegram_bot.py`. Backup:
+    `account_controller_bot.py.bak-revoked`.
+- **If it comes back:** `/revoked` first. An account that keeps re-appearing
+  there after `/revoked clear` is genuinely logged out — re-add it. If the log
+  fills with those warnings again, check the `revoked` column actually exists
+  (`PRAGMA table_info(accounts)`); a row read before the migration is handled
+  by `_is_revoked()` returning False, which would retry rather than crash.
 
 ## 2026-12-19 — playkaro365: a new site read as "no WAF" on the first fetch
 - **Seen as:** adding a signup bot for playkaro365.com. A cold

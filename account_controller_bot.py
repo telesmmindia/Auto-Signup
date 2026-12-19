@@ -248,6 +248,22 @@ def init_db():
         cols = {r["name"] for r in conn.execute("PRAGMA table_info(accounts)")}
         if "frozen" not in cols:
             conn.execute("ALTER TABLE accounts ADD COLUMN frozen INTEGER DEFAULT 0")
+        # Migration: "revoked" marks a session Telegram no longer accepts --
+        # logged out on the phone, or the authorization killed from another
+        # device. That cannot heal: the account can only come back by being
+        # re-added, so retrying it is pure waste. Until 2026-12-19 the
+        # keepalive retried every such account every ~70s forever, and 10 of
+        # them wrote ~65 MB of identical "is no longer authorized" warnings
+        # into the log (INCIDENTS 2026-12-19). Both the keepalive and the
+        # initial connect now skip a revoked row.
+        #
+        # This is NOT the same as "frozen". Frozen is a CHOICE (keep it logged
+        # in, keep it out of fan-outs) and is reversible by /unfreeze; revoked
+        # is a FACT about the session that we observed. Keep them separate --
+        # merging them would make /unfreeze look like it could resurrect a dead
+        # login.
+        if "revoked" not in cols:
+            conn.execute("ALTER TABLE accounts ADD COLUMN revoked INTEGER DEFAULT 0")
         # Per-account device/API identity. Sessions imported from the DragonSim
         # desktop generator (import_desktop_sessions.py) are authorized under
         # Telegram Desktop's api_id 2040 with a Windows fingerprint; reconnecting
@@ -344,6 +360,36 @@ def frozen_accounts():
         ).fetchall()
 
 
+def set_revoked(ids, revoked):
+    """Mark the given account ids as revoked (dead session) or clear the mark.
+
+    Clearing is what makes a false positive recoverable: `is_user_authorized()`
+    returning False is a real answer from Telegram, not a network error (a
+    network failure raises instead), but /revoked clear exists so nobody has to
+    edit the database to give an account one more try."""
+    val = 1 if revoked else 0
+    with _db() as conn:
+        conn.executemany(
+            "UPDATE accounts SET revoked=? WHERE id=?", [(val, i) for i in ids]
+        )
+
+
+def revoked_accounts():
+    with _db() as conn:
+        return conn.execute(
+            "SELECT * FROM accounts WHERE revoked=1 ORDER BY id"
+        ).fetchall()
+
+
+def _is_revoked(row):
+    """True if this row is marked revoked. Tolerates a row read before the
+    migration ran (sqlite3.Row raises IndexError on a missing column)."""
+    try:
+        return bool(row["revoked"])
+    except (IndexError, KeyError):
+        return False
+
+
 # ---- auto-watch (channels monitored for auto-views/reactions) -------------- #
 
 def add_watch(chat_key, chat_id, title, notify_chat):
@@ -438,6 +484,14 @@ async def ensure_client(acc_row):
         except Exception:
             pass
         CLIENTS.pop(acc_id, None)
+        # Record the fact, so the keepalive and the initial connect stop
+        # retrying a login that can never succeed again (INCIDENTS
+        # 2026-12-19). Marking must not break the caller, so a DB failure here
+        # is swallowed -- the raise below is what the caller is waiting for.
+        try:
+            set_revoked([acc_id], True)
+        except Exception:
+            log.warning("could not mark account %s revoked", acc_id)
         raise RuntimeError(
             f"account '{acc_row['label']}' is no longer authorized "
             f"(logged out or session revoked) -- remove and re-add it"
@@ -475,7 +529,13 @@ async def connect_all_accounts():
     one at a time with a gap, pausing between batches, so a big roster does not
     open hundreds of logins from one IP in a burst. Runs as a background task."""
     global _initial_connect_done
-    rows = list_accounts()
+    # A revoked session cannot be connected, so it is not part of the roster
+    # this walks -- otherwise every startup spends a CONNECT_SPACING_SECS gap
+    # per dead account before reaching a live one.
+    rows = [r for r in list_accounts() if not _is_revoked(r)]
+    skipped = len(list_accounts()) - len(rows)
+    if skipped:
+        log.info("initial connect: skipping %d revoked account(s) -- /revoked", skipped)
     total = len(rows)
     up = 0
     for i, r in enumerate(rows, 1):
@@ -503,6 +563,8 @@ async def keepalive_loop():
             if not _initial_connect_done:
                 continue  # let the gradual connector bring accounts up first
             for r in list_accounts():
+                if _is_revoked(r):
+                    continue  # dead session: retrying it can never succeed
                 c = CLIENTS.get(r["id"])
                 if c is None or not c.is_connected():
                     try:
@@ -759,6 +821,7 @@ receive its new posts.</i>
 /freeze &lt;id&gt;|&lt;a&gt;-&lt;b&gt;|all – pull accounts out of the pool
 /unfreeze &lt;id&gt;|all – put them back
 /frozen – list frozen accounts
+/revoked – list dead sessions (not retried) · /revoked clear to retry them
 <i>Example: /freeze 3-9 freezes accounts 3 through 9.</i>
 
 <b>Admin management</b> (master only)
@@ -857,6 +920,7 @@ async def cmd_accounts(update, context):
         1 for c in CLIENTS.values() if c is not None and c.is_connected()
     )
     frozen_n = sum(1 for r in rows if r["frozen"])
+    revoked_n = sum(1 for r in rows if _is_revoked(r))
     active = next((r for r in rows if r["active"]), None)
     lines = [
         "<b>Accounts</b>",
@@ -864,6 +928,8 @@ async def cmd_accounts(update, context):
         f"connected now: <b>{connected}/{total}</b>",
         f"usable pool: <b>{total - frozen_n}</b>" + (f" · ❄️ {frozen_n} frozen" if frozen_n else ""),
     ]
+    if revoked_n:
+        lines.append(f"💀 {revoked_n} revoked (dead session, not retried) — /revoked")
     if not _initial_connect_done:
         lines.append("<i>(still connecting the rest in the background…)</i>")
     if active:
@@ -876,7 +942,8 @@ async def cmd_accounts(update, context):
     for r in rows[:SHOW]:
         mark = " ✅" if r["active"] else ""
         c = CLIENTS.get(r["id"])
-        dot = "❄️" if r["frozen"] else ("🟢" if (c is not None and c.is_connected()) else "⚪")
+        dot = ("💀" if _is_revoked(r) else "❄️" if r["frozen"]
+               else ("🟢" if (c is not None and c.is_connected()) else "⚪"))
         label = _esc(r["label"] or r["phone"] or "account")
         lines.append(f"{dot} <code>{r['id']}</code> · {label}{mark}")
     if total > SHOW:
@@ -1749,6 +1816,52 @@ async def cmd_frozen(update, context):
     await reply(update, "\n".join(lines))
 
 
+async def cmd_revoked(update, context):
+    """List accounts whose session Telegram has stopped accepting, or clear the
+    mark so they get one more try.
+
+    They are deliberately NOT deleted: the row still holds the label, phone and
+    user id, which is what you need to re-add the account. /removeaccount is
+    still the way to delete one."""
+    args = context.args or []
+    if args and args[0].lower() == "clear":
+        rows = revoked_accounts()
+        if not rows:
+            await reply(update, "Nothing is marked revoked.")
+            return
+        set_revoked([r["id"] for r in rows], False)
+        await reply(
+            update,
+            f"Cleared the revoked mark on <b>{len(rows)}</b> account(s). The "
+            f"keepalive will try them again within a minute or so — any whose "
+            f"session is still dead will be re-marked on the first attempt.",
+        )
+        return
+    rows = revoked_accounts()
+    if not rows:
+        await reply(
+            update,
+            "No revoked accounts — every session is still accepted by Telegram.",
+        )
+        return
+    lines = [
+        f"<b>Revoked accounts ({len(rows)})</b> — Telegram no longer accepts "
+        f"these sessions (logged out, or the authorization was killed). They "
+        f"are skipped by the keepalive and the startup connect, so they no "
+        f"longer retry forever:"
+    ]
+    for r in rows[:50]:
+        lines.append(f"💀 <code>{r['id']}</code> · {_esc(r['label'] or r['phone'] or '')}")
+    if len(rows) > 50:
+        lines.append(f"…and {len(rows) - 50} more.")
+    lines.append(
+        "\nThey cannot be repaired — log the account in again with /addaccount, "
+        "or drop the row with /removeaccount &lt;id&gt;."
+        "\n/revoked clear gives them one more attempt."
+    )
+    await reply(update, "\n".join(lines))
+
+
 # --------------------------------------------------------------------------- #
 # Engagement settings commands
 # --------------------------------------------------------------------------- #
@@ -2042,6 +2155,7 @@ async def _post_init(app):
         BotCommand("freeze", "pull accounts out of the pool"),
         BotCommand("unfreeze", "return accounts to the pool"),
         BotCommand("frozen", "list frozen accounts"),
+        BotCommand("revoked", "list dead sessions (not retried)"),
         BotCommand("addadmin", "grant access (master)"),
         BotCommand("removeadmin", "revoke access (master)"),
         BotCommand("admins", "list admins (master)"),
@@ -2119,6 +2233,7 @@ def main():
     app.add_handler(CommandHandler("freeze", cmd_freeze))
     app.add_handler(CommandHandler("unfreeze", cmd_unfreeze))
     app.add_handler(CommandHandler("frozen", cmd_frozen))
+    app.add_handler(CommandHandler("revoked", cmd_revoked))
     # free text / media that isn't a command feeds the active conversation step
     app.add_handler(MessageHandler(~filters.COMMAND, on_message))
 
