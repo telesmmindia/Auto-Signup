@@ -26,6 +26,66 @@ Template:
 
 ---
 
+## 2026-12-20 — playkaro365 signup: a refused IP was hammered, not rested
+
+- **Seen as:** `#10783 nehadesa9883: FAILED -- Register rejected: Something
+  went wrong. Please try again after sometime`. Six of the first 33 attempts,
+  clustered on whichever address had just been used: `43.247.29.58` took 8
+  failures to 3 successes, and the SAME phone number went through on another
+  IP seconds later (#10783 refused on .58 at 15:08:10, #10784 reached the OTP
+  screen on `103.25.1.36` three seconds later).
+- **Cause:** a **per-IP signup limit**, not a fault — but `sites/playkaro365.py`
+  shipped with no `ip_refused_texts`, so the bot read the refusal as an
+  ordinary failure, left the address in rotation, and sent the next signup
+  straight back into it. The whole pool is only three fixed IPs, so a burnt
+  one came round again almost immediately.
+- **Seen before?** Yes, twice, same wording and same fix: spin24star
+  2026-11-11 (the softer per-IP refusal before the Cloudflare 403) and
+  khelofun 2026-11-14 (the fast path rested a refused proxy only after this
+  was added). CLAUDE.md already documented the mechanism; this profile simply
+  never opted in.
+- **Fix:** `sites/playkaro365.py` now sets
+  `ip_refused_texts=["something went wrong. please try again"]` — the
+  "after sometime" suffix is matched by substring. Both the browser path
+  (`telegram_bot.py` register branch) and the `--fast` path already honour
+  the flag, so one line covers both: the proxy is rested for
+  `PROXY_BLOCK_REST_SECS` and the next signup goes out through another.
+  The refusal comes **before any SMS**, so the number is unspent.
+  Checked the matcher does not swallow the three real refusals
+  ("mobile number is already in use", "Please enter valid OTP", "Password
+  cannot be same as username") and that no other profile changed.
+- **If it returns:** more addresses is the fix, not a longer rest — three
+  fixed IPs cannot feed a site that allows a few signups per address. The
+  measured per-IP limits on this family are ~2-4 attempts per ~3 minutes.
+
+## 2026-12-20 — playkaro365 signup: the WAF wall closed on all three fixed IPs
+
+- **Seen as:** `#10790 aryankoh7287: FAILED -- Could not open the signup form
+  even after clearing the AWS WAF Human Verification page.` — 8 attempts in a
+  row from 15:12:55 to 15:16:19, on **all three** proxies, each preceded by
+  `affiliate (btag) cookie is NOT set -- this signup may not be credited`.
+  Before 15:12 the same three IPs were filling the form in ~9s with the
+  cookie landing every time.
+- **Cause:** the behavioural AWS WAF hardening after ~30 browser signups from
+  three addresses. The btag warning is the tell that it is the WALL and not
+  the form: the wall answers the tracked entry navigation, so the
+  `/setcookie` redirect never runs — exactly the mechanism documented for
+  winclash on 2026-09-04. A CapSolver token was spent and still did not get
+  through, which is the hard `captcha` action on a flagged exit IP.
+- **Seen before?** Yes — this is the documented **browser + fixed-IP** ceiling
+  (winclash 2026-08-29, spin24star 2026-10-04). The 2026-12-19 note on this
+  site predicted it: "a clean IP proves nothing about this wall."
+- **Fix:** none applied — this is an address problem, not a code one, and the
+  operator had already produced **12 accounts** by then. The documented route
+  past it is `/fast on` **together with** `/setproxy` to the rotating mobile
+  gateway: over plain HTTP there is no page-load token for a per-connection
+  IP change to invalidate (funcrash 2026-11-11, spin24star 2026-11-12). Note
+  playkaro365's fast register/confirm path has still never been run with a
+  real SMS, so do one `/newacc` on it and read `accounts.db` before volume.
+- **If it returns:** waiting clears it (the flag is per exit IP and times
+  out), but with only three fixed addresses it will come back at the same
+  volume. More IPs, or the rotating gateway with fast mode.
+
 ## 2026-12-20 — starexch Stock Market: the SETUP RETRY was what killed the seat
 
 - **Seen as:** operator, in front of a client: `/run 8 100 3` →

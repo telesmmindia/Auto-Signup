@@ -129,6 +129,19 @@ PROFILE = SiteProfile(
     # winclash, whose register handler is byte-identical bar the hostname.
     phone_taken_texts=["mobile number is already in use",
                        "mobile number has already been taken"],
+    # A per-IP signup limit, not a fault. CONFIRMED live on the first real
+    # run (2026-12-20): "Something went wrong. Please try again after
+    # sometime" -- 6 of the first 33 attempts, concentrated on whichever
+    # address had just been used (43.247.29.58 took 8 failures to 3
+    # successes), while the same number went through on another IP seconds
+    # later. The profile shipped without this, so the bot read it as an
+    # ordinary failure and sent the next signup straight back into the
+    # refused address. Listed here, it rests that proxy and picks another,
+    # on BOTH the browser and the --fast path. The refusal comes before any
+    # SMS, so the number is unspent. Same wording and same handling as
+    # khelofun and spin24star; the "after sometime" suffix is matched by
+    # substring.
+    ip_refused_texts=["something went wrong. please try again"],
     result_selectors=GENERIC_RESULT_SELECTORS + [".snackbar-container"],
     tracking_param="btag",
     tracking_cookie="btag",

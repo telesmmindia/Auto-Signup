@@ -718,22 +718,40 @@ they are listed explicitly. The btag route is winclash's (`/?btag=` → 302
   account created:** `--no-submit` cleared the wall and filled the form in
   33.5s; `http_fetch_csrf()` got the token in 6.2s with `btag` and
   `aws-waf-token` both landing, and `http_register_call()` reached the site's
-  own validator. **Not verified: anything past the SMS** — the 205, the
-  confirm round trip and the second register POST are coded from the site's
-  JS. Do one `/newacc` on a real number and check `accounts.db` first.
+  own validator. ⚠️ **The BROWSER path is now proven end to end** (2026-12-20:
+  12 accounts, OTP and all), but **`--fast` is still unexercised past the
+  SMS** — the 205, the confirm round trip and the second register POST are
+  coded from the site's JS and have never been run with a real code. Do one
+  `/newacc` with `/fast on` and check `accounts.db` before volume on it.
 - `supports_login`/`supports_casino` stay **False**: the login markup
   (`button.clsLoginClick`/`#user_login`/`#pass_eye_user`/`button.btnLogin`)
   and `.casinoLink` tiles are present but have never been driven here.
-- Config: `.env.playkaro365.signup.example`. Per-IP signup limits are
-  unmeasured on this site — read the refusals before setting `/proxycap`.
+- **Per-IP signup limits are real here and the wording is this family's**
+  (measured 2026-12-20, first live run): "Something went wrong. Please try
+  again after sometime", concentrated on whichever address had just been
+  used — `43.247.29.58` took 8 failures to 3 successes while the same number
+  went through on another IP seconds later. `ip_refused_texts` now names it,
+  so the proxy is rested instead of retried into, on both the browser and
+  the fast path. The refusal comes before any SMS, so the number is unspent.
+- ⚠️ **The WAF closes on a fixed IP at volume.** After ~30 browser signups
+  across three addresses, all three answered every attempt with "Could not
+  open the signup form even after clearing the AWS WAF Human Verification
+  page" **and** the btag cookie stopped landing (the wall answers the tracked
+  entry navigation, so `/setcookie` never runs — winclash 2026-09-04). A
+  CapSolver token did not get past it. Three fixed IPs is not a pool for this
+  site; the documented route past it is `/fast on` together with the rotating
+  mobile gateway (INCIDENTS 2026-12-20).
+- Config: `.env.playkaro365.signup.example`.
 - **Live on the VPS 2026-12-19** as **@Playkarosignup_bot** (tmux window
   "playkaro365 signup", log `logs_playkaro365_signup.log`, master
   1250201381). It starts deliberately conservative, and the two settings
   are the ones to revisit first:
-  - **`fast` is OFF.** The first real signup goes through the BROWSER,
-    where the OTP steps are run by the site's own JavaScript; the fast
-    path reimplements them and that half has never been watched. Turn it
-    on with `/fast on` once one `/newacc` has completed on a real number.
+  - **`fast` is OFF.** The first real signups went through the BROWSER,
+    where the OTP steps are run by the site's own JavaScript, and **that
+    path is now proven** — 12 accounts on 2026-12-20. The fast path
+    reimplements those steps and still has not been watched with a real
+    code, so turn it on with `/fast on` and read the first row before
+    running volume on it.
   - **A FIXED proxy, not the rotating gateway** (`43.247.29.58`, pool
     `103.25.1.36` / `103.25.2.110`, three different ranges, `/proxycap 6`).
     Browser + rotating gateway is the documented bad pairing — the WAF
@@ -742,8 +760,10 @@ they are listed explicitly. The btag route is winclash's (`/?btag=` → 302
     Switch to the mobile gateway only together with `/fast on`. All 16
     fixed proxies answered playkaro365 with a clean 200 and no challenge
     when checked from the VPS that day.
-  - ⚠️ **No btag is set** — `BOT_SITE_URL` is the bare domain, so signups
-    made now are **uncredited**. Set `/btag <code>` before any volume.
+  - **The btag is set** (`231165`, by the operator on 2026-12-20) and the
+    cookie was confirmed landing on every signup that was not stopped by
+    the WAF wall — the log says `affiliate cookie present (btag …)` per
+    attempt, and `NOT set` is the tell that the wall answered instead.
 
 ### funcrash's Mines: wagering with no risk and no reveal (`BOT_MODE=mines`)
 
@@ -1837,7 +1857,8 @@ Production layout: `.env.cricmatch` (signup), `.env.spin24star` (signup),
 `.env.starexch.stockmarket` (stockmarket, added 2026-12-10 — config only, no
 code change; see starexch's own section for what is and is not verified),
 `.env.playkaro365.signup` (signup, @Playkarosignup_bot, tmux window
-"playkaro365 signup", live 2026-12-19 — no signup made yet).
+"playkaro365 signup", live 2026-12-19; first real run 2026-12-20 — 12
+accounts created through the browser path).
 
 **`--env` is parsed from `sys.argv` at module level and loaded with
 `load_dotenv(_env_file, override=True)`. The `override=True` is load-bearing:**
