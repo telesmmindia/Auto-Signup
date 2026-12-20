@@ -322,8 +322,47 @@ def get_account(acc_id):
 
 
 def active_account():
+    """The account that single-account commands (/me, /react, /send, …) act as.
+
+    If NOTHING is marked active, pick one and mark it rather than refusing.
+    Only the very first account ever added was auto-selected, and
+    `remove_account()` promotes a successor -- but a bulk wipe done straight
+    in the database bypasses both, which is what happened on 2026-12-20: 810
+    accounts, not one of them active, so every single-account command answered
+    "No active account." while the fan-outs worked fine (INCIDENTS 2026-12-20).
+    Refusing was never useful there: any account would have done.
+
+    Preference order, best first. A frozen account is deliberately out of the
+    fan-out pool, so it is only taken when there is nothing better; a revoked
+    one is last because the command will fail anyway -- but failing with "that
+    session is no longer authorized" names the real problem, which a bare "no
+    active account" does not.
+    """
     with _db() as conn:
-        return conn.execute("SELECT * FROM accounts WHERE active=1 LIMIT 1").fetchone()
+        row = conn.execute("SELECT * FROM accounts WHERE active=1 LIMIT 1").fetchone()
+        if row is not None:
+            return row
+        pick = None
+        for where in ("revoked=0 AND frozen=0", "revoked=0", "frozen=0", "1=1"):
+            try:
+                pick = conn.execute(
+                    f"SELECT * FROM accounts WHERE {where} ORDER BY id LIMIT 1"
+                ).fetchone()
+            except sqlite3.OperationalError:
+                continue  # column missing on a DB read before init_db migrated
+            if pick is not None:
+                break
+        if pick is None:
+            return None  # genuinely no accounts at all
+        conn.execute("UPDATE accounts SET active=0")
+        conn.execute("UPDATE accounts SET active=1 WHERE id=?", (pick["id"],))
+        log.info(
+            "no account was active -- auto-selected %s (%s). /select changes it.",
+            pick["id"], pick["label"],
+        )
+        return conn.execute(
+            "SELECT * FROM accounts WHERE id=?", (pick["id"],)
+        ).fetchone()
 
 
 def set_active(acc_id):
