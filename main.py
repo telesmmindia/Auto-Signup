@@ -1504,15 +1504,32 @@ def submit_otp(page, otp, filled_shot=None):
     itself, or from a click that "timed out" because the page froze in a
     synchronous request. Without a reply (or on any other site) it falls back
     to the screen: OTP boxes gone = registered."""
+    if page is None:
+        # The signup had already failed (or been torn down) before the code
+        # arrived, so there is no page to type into. Without this the whole
+        # handler died on `page.url` and the lane answered nothing at all
+        # (seen live on playkaro365 #10772, 2026-12-20).
+        return "no_input", ("the signup page was already closed -- this "
+                            "signup had failed before the code arrived")
     prof = profile_for(page.url)
     endpoint = prof.otp_verify_endpoint
     verdict = {}
+    # winclash's family verifies in TWO round trips and only the SECOND one
+    # creates the account: confirmSignupOtp blesses the code, then the page
+    # re-POSTs the register form with it. So a blessed code is not yet a
+    # registered account, and both replies have to be watched.
+    two_step = bool(endpoint) and prof.http_otp_flow == "confirm_otp"
+    accepted = {}
 
     def on_resp(resp):
         try:
             if verdict or resp.request.method != "POST":
                 return
-            if not urlsplit(resp.url).path.rstrip("/").endswith(endpoint.rstrip("/")):
+            path = urlsplit(resp.url).path.rstrip("/")
+            is_confirm = path.endswith(endpoint.rstrip("/"))
+            is_register = bool(two_step and prof.http_register_path
+                               and path.endswith(prof.http_register_path.rstrip("/")))
+            if not (is_confirm or is_register):
                 return
             action = resp.headers.get("x-amzn-waf-action")
             try:
@@ -1529,7 +1546,19 @@ def submit_otp(page, otp, filled_shot=None):
                 code = int(code)
             except (TypeError, ValueError):
                 pass
+            if is_register:
+                # The one call that actually creates the account.
+                if code in (prof.http_status_registered or ()):
+                    verdict["v"] = ("ok", http_message_of(data))
+                elif code in (prof.http_status_otp_sent or ()):
+                    return      # an "OTP sent" echo, not an answer about the code
+                else:
+                    verdict["v"] = ("rejected", http_message_of(data))
+                return
             if code in prof.otp_verify_ok_codes:
+                if two_step:
+                    accepted["msg"] = http_message_of(data)
+                    return      # blessed only -- wait for the register reply
                 verdict["v"] = ("ok", http_message_of(data))
             else:
                 verdict["v"] = ("rejected", http_message_of(data))
@@ -1565,6 +1594,17 @@ def submit_otp(page, otp, filled_shot=None):
             # No readable reply at all: judge by the screen, like any site.
             if not _otp_screen_showing(page):
                 return "ok", ""
+            if accepted:
+                # The site SAID the code was good; only the account-creating
+                # call never answered in time. Saying "wrong/expired code"
+                # here is a guess, and a wrong one -- it had the operator
+                # re-sending numbers that were in fact already spent
+                # (playkaro365, 2026-12-20). Say what actually happened.
+                secs = int(prof.otp_outcome_timeout_ms / 1000)
+                return "timeout", ("the site ACCEPTED this code, then did not "
+                                   f"finish creating the account within {secs}s. "
+                                   "The account may well exist -- check it "
+                                   "before sending this number again.")
             return ("timeout" if clicked else "no_button"), ""
 
         if not click_otp_verify(page, prof):
@@ -1603,6 +1643,8 @@ def otp_outcome_message(outcome, detail):
         return f"{msg} ({detail})" if detail else msg
     if outcome == "no_button":
         return "Could not find a visible Verify button."
+    if detail:
+        return f"OTP step did not finish: {detail}"
     return "OTP screen still showing — likely wrong/expired code."
 
 

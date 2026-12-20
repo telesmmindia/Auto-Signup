@@ -26,6 +26,73 @@ Template:
 
 ---
 
+## 2026-12-20 — playkaro365 signup: a CORRECT OTP reported as "wrong/expired code"
+
+- **Seen as:** operator, in chat: "even after correct otp it says wrong otp".
+  Log: `#10771 saijoshi9006: OTP verify FAILED -- OTP screen still showing —
+  likely wrong/expired code.` Three of them in 12 minutes (#10762 11:24:49,
+  #10771 11:35:02, #10773 11:37:36) among six plain successes on the same
+  bot, same proxies, same minutes — so not a site-wide outage.
+- **The accounts WERE created. The codes were right.** #10762 used a 7827…757
+  number at 11:23:41 and was reported failed; the very next signup, #10763 at
+  11:24:59, sent the **same number** and came back **"The mobile number is
+  already in use."** That number had never been used on playkaro365 before
+  (`accounts.db`: its earlier rows are cricmatch), and on this platform a
+  number is only refused once it is attached to a **registered** account. So
+  the "failed" signup had registered. Three rows (#10762 #10771 #10773) are
+  wrong in the database, and the operator was re-sending numbers that were
+  already spent — which is how the report arrived.
+- **Cause:** `sites/playkaro365.py` carried **no `otp_verify_endpoint`**, so
+  `submit_otp()` fell through to the SCREEN-based verdict: click Verify, wait
+  `otp_outcome_timeout_ms` (30s), and if the OTP boxes are still there call it
+  a bad code. On this family success is **two round trips** —
+  `/api2/v2/confirmSignupOtp` blesses the code (`statusCode 251`), and only
+  then does the page re-POST `/sign-up` with it — so a slow second call leaves
+  the OTP screen up with the account already made. The "likely wrong/expired
+  code" line is a **guess**, printed whenever the budget runs out, and it is
+  the only thing the operator sees.
+- **Seen before?** Yes, twice, and the fix is the same one both times:
+  spin24star 2026-10-04 ("the OTP step is judged by the site's reply, not the
+  screen" — same false "OTP screen still showing" for accounts that existed)
+  and khelofun 2026-11-18 (a timed-out OTP step is not a failed signup; 9 of 9
+  "failures" logged in fine). The rule in CLAUDE.md was already written down;
+  this profile simply never opted into it.
+- **Fix (`main.py`, `sites/playkaro365.py`):**
+  - The profile now sets `otp_verify_endpoint="/api2/v2/confirmSignupOtp"` and
+    `otp_verify_ok_codes=(251,)`, so the verdict comes off the wire.
+  - `submit_otp()` learned the two-call shape (`two_step`, gated on
+    `otp_verify_endpoint` **and** `http_otp_flow == "confirm_otp"`, which today
+    is playkaro365 alone): it watches the confirm reply **and** the register
+    POST, and only the register reply's `http_status_registered` means
+    registered. A bare `251` is recorded as "code accepted" and it keeps
+    waiting — blessing a 251 as success would invent accounts that were never
+    created, the opposite error.
+  - `otp_outcome_timeout_ms` 30s → **60s**. A reply-based verdict returns the
+    instant one lands, so the wider ceiling only costs time when the site is
+    genuinely slow — which this morning it was.
+  - When the confirm said OK but the register call never answered, the chat
+    line now says so ("the site ACCEPTED this code, then did not finish
+    creating the account within 60s. The account may well exist — check it
+    before sending this number again") instead of guessing at a bad code.
+    `otp_outcome_message()` prefers a real detail over the guess.
+- **Also fixed, found in the same log:** `AttributeError: 'NoneType' object has
+  no attribute 'url'` at `main.py submit_otp` → `profile_for(page.url)`, after
+  #10772 was rejected at REGISTER and a code arrived for the dead lane. The
+  handler died with no reply at all. `submit_otp()` now returns a plain
+  "the signup page was already closed" instead of raising.
+- **What to check if it returns:** read whether the line says "ACCEPTED this
+  code" — that is the site being slow, and the account probably exists, so do
+  **not** resend that number. A real refusal now carries the site's own words.
+  Separately, this morning's run also showed the two faults this entry does
+  not address: "Could not open the signup form even after clearing the AWS WAF
+  Human Verification page" (4 of 14) and one "Something went wrong. Please try
+  again after sometime" — the per-IP refusal, on a 3-proxy fixed pool with
+  `/proxycap 6`.
+- **Rows #10762, #10771, #10773 are `failed` in `accounts.db` but the accounts
+  exist** — their credentials are in the table and were never corrected,
+  because the site's login has never been driven here (`supports_login=False`),
+  so nothing could confirm them one by one.
+
 ## 2026-12-20 — starexch Stock Market: first run that ever BET, and it bet one-sided — ₹190 lost
 - **Seen as:** `[Pair #7] ⚠️ Attempt 2: unhedged exposure, retrying (0/50 hedged
   so far)…`, and in the run record

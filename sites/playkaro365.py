@@ -93,7 +93,19 @@ PROFILE = SiteProfile(
     otp_length=6,
     # Two round trips to verify, same as winclash -- widened for the same
     # reason: the register POST is re-sent after the confirm blesses the code.
-    otp_outcome_timeout_ms=30000,
+    # 60s, not 30s: the verdict now comes from the site's own replies and
+    # returns the moment one lands, so the ceiling only costs anything when
+    # the site is genuinely slow -- and on 2026-12-20 it was, with correct
+    # codes reported as "wrong/expired" while the accounts were created.
+    otp_outcome_timeout_ms=60000,
+    # JUDGE BY THE SITE'S REPLY, NOT BY THE SCREEN. The screen-based verdict
+    # called three correct codes wrong in one morning (#10762 #10771 #10773,
+    # 2026-12-20) -- proved by the very next signup on the same number coming
+    # back "The mobile number is already in use." submit_otp() watches this
+    # endpoint AND the register POST, because only the second creates the
+    # account: 251 here means the code is GOOD, not that the signup is done.
+    otp_verify_endpoint="/api2/v2/confirmSignupOtp",
+    otp_verify_ok_codes=(251,),
     username_max_len=12,
     password_min_len=6,
     password_max_len=12,
