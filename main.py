@@ -4714,7 +4714,63 @@ def _find_provider_lobby_frame(game_page, timeout_ms=15000):
     return None
 
 
-def _open_via_provider_lobby(game_page, frame, game):
+# How many times the provider-lobby hop is retried IN THE OPEN TAB before the
+# seat is given up on. Free: it spends no Evolution launch (see the call site).
+_LOBBY_HOP_TRIES = 3
+
+_LAUNCH_REFUSED_PREFIX = "Evolution REFUSED to launch the game"
+
+# What Evolution renders instead of the client when it refuses a launch. Read
+# off a live refusal; "code 2021" is the one the operator sees most.
+_EVO_REFUSAL_MARKERS = ("code 2021", "technical error", "relaunch the game",
+                        "error occurred", "please try again later")
+
+
+def _is_launch_refusal(message):
+    """Was this seat failure Evolution refusing to launch, rather than flakiness?
+
+    A refusal is about the ACCOUNT's launch quota, so retrying it is worse than
+    useless; anything else is the transient site flakiness the retry ladder was
+    built for. Kept as one function so the two callers cannot drift."""
+    m = (message or "").lower()
+    return (_LAUNCH_REFUSED_PREFIX.lower() in m
+            or "ui frame never loaded" in m
+            or "code 2021" in m)
+
+
+def _describe_game_tab(page):
+    """What the game tab is actually SHOWING when no UI frame appears.
+
+    The seat used to fail with a bare "its UI frame never loaded", which says
+    only that we could not find something -- not what the provider put there
+    instead. For ten days that cost the wrong answer twice over: the refusal
+    was read as a blocked proxy (INCIDENTS 2026-12-03…12-08, which wrote off a
+    whole proxy range) and then as a site-wide outage, when Evolution had been
+    printing its reason on the page the whole time.
+
+    Returns (looks_like_a_refusal, short_text). Never raises: this runs on the
+    failure path, and a diagnosis that breaks the error it explains is worse
+    than no diagnosis."""
+    texts = []
+    try:
+        docs = [page] + list(page.frames)
+    except Exception:
+        docs = [page]
+    for d in docs:
+        try:
+            t = d.evaluate(
+                "() => (document.body && document.body.innerText || '').trim()")
+        except Exception:
+            continue
+        t = re.sub(r"\s+", " ", t or "").strip()
+        if t and t not in texts:
+            texts.append(t)
+    blob = " | ".join(texts)[:300]
+    low = blob.lower()
+    return any(m in low for m in _EVO_REFUSAL_MARKERS), blob
+
+
+def _open_via_provider_lobby(game_page, frame, game, button_wait_secs=45):
     """Switch from whichever Evolution game is open to `game` via the
     provider's own in-game lobby, and return the NEW game frame.
 
@@ -4734,7 +4790,7 @@ def _open_via_provider_lobby(game_page, frame, game):
     # nothing and the lobby frame then never appears, so poll for the button
     # rather than assuming it's there (this is exactly what failed live on the
     # first end-to-end run).
-    deadline = time.time() + 45
+    deadline = time.time() + button_wait_secs
     btn = None
     while time.time() < deadline:
         try:
@@ -5131,8 +5187,16 @@ def _open_table_for(browser, username, password, site_url, category, tile_text,
             raise RuntimeError(f"could not open the {tile_text!r} table for {username}")
     frame = find_game_frame(game_page, "evo-games.com")
     if frame is None:
+        refused, shown = _describe_game_tab(game_page)
         context.close()
-        raise RuntimeError(f"game tab opened but its UI frame never loaded for {username}")
+        if refused:
+            raise RuntimeError(_LAUNCH_REFUSED_PREFIX + f" for {username} -- it "
+                               f"answered: {shown}. That is the per-ACCOUNT launch "
+                               f"limit (INCIDENTS 2026-12-19): this account needs "
+                               f"~30-60 min before it can seat again, and launching "
+                               f"it again now only feeds the throttle.")
+        raise RuntimeError(f"game tab opened but its UI frame never loaded for "
+                           f"{username} (the tab showed: {shown or 'nothing at all'})")
 
     # Games the operator's own lobby doesn't carry (Stock Market Live) need a
     # second hop through the PROVIDER's in-game lobby -- see
@@ -5166,11 +5230,42 @@ def _open_table_for(browser, username, password, site_url, category, tile_text,
             progress(f"⚠️ the entry table never reported live{tag}; trying the "
                      f"lobby hop anyway")
         progress(f"🔎 Switching to {game.lobby_tile} via Evolution's lobby{tag}…")
-        try:
-            frame = _open_via_provider_lobby(game_page, frame, game)
-        except RuntimeError as e:
+        # RETRY THE HOP IN PLACE, never by relaunching. A failed hop is not a
+        # failed launch: the entry table is open and live in this very tab, so
+        # re-clicking LOBBY costs nothing -- while throwing the context away
+        # spends one of the account's Evolution launches, and those are
+        # rationed per ACCOUNT (~2, then ~30-60 min: INCIDENTS 2026-12-19).
+        # Measured live on starexch 2026-12-20, pair #8: the DOWN seat's first
+        # attempt failed here with the entry table alive, the outer ladder
+        # relaunched, and every relaunch after that was refused outright -- so
+        # the retry that was meant to rescue the seat is what killed it.
+        # Only ever clicks LOBBY, the search box and the wanted tile; a stray
+        # click in a live baccarat table could place a real bet.
+        hop_err = None
+        for hop_try in range(1, _LOBBY_HOP_TRIES + 1):
+            try:
+                frame = _open_via_provider_lobby(
+                    game_page, frame, game,
+                    button_wait_secs=45 if hop_try == 1 else 20)
+                hop_err = None
+                break
+            except RuntimeError as e:
+                hop_err = e
+                if hop_try >= _LOBBY_HOP_TRIES:
+                    break
+                progress(f"⏳ Evolution's lobby did not open{tag} "
+                         f"(try {hop_try}/{_LOBBY_HOP_TRIES}: {str(e)[:150]}); "
+                         f"retrying in the SAME tab")
+                # The documented reason a LOBBY click is silently ignored is an
+                # entry table that has not gone live yet, so re-settle before
+                # clicking again rather than clicking faster.
+                try:
+                    wait_for_live_table(frame, game_page, game=BACCARAT)
+                except Exception:
+                    pass
+        if hop_err is not None:
             context.close()
-            raise RuntimeError(f"{e} (for {username})")
+            raise RuntimeError(f"{hop_err} (for {username})")
 
     progress(f"📡 Waiting for the live table to load{tag}…")
     if not wait_for_live_table(frame, game_page, game=game):
@@ -5240,6 +5335,14 @@ def _open_table_with_retry(browser, creds, site_url, category, tile_text,
             # both wastes ~a minute per attempt and feeds whatever rate/abuse
             # heuristic flagged the account in the first place. Fail fast.
             if "dropped" in str(e) and "session" in str(e):
+                raise
+            # Same rule, same reason, for a REFUSED LAUNCH. Evolution rations
+            # launches per account (~2, then ~30-60 min), so a relaunch inside
+            # this run cannot succeed -- it only spends the cooldown and makes
+            # the NEXT run fail too. Measured on starexch 2026-12-20: attempt 1
+            # launched fine, attempts 2/3/4 were all refused, 3 wasted minutes
+            # in front of the client for an outcome that was already decided.
+            if _is_launch_refusal(str(e)):
                 raise
             if i < attempts:
                 progress(f"⏳ Opening {label} table for {creds['username']} — "
@@ -5316,6 +5419,51 @@ def _table_id(game_page):
 def _now_iso():
     """Local timestamp, same format the bot uses for pair created_at."""
     return time.strftime("%Y-%m-%dT%H:%M:%S")
+
+
+def _hedge_preflight(banker_creds, player_creds, amount, site_url, proxy,
+                     player_proxy, game):
+    """Decide, over HTTP, whether a /run can possibly work -- before browsers.
+
+    Returns (refusal_message, stop_reason), or (None, None) to go ahead.
+
+    It refuses ONLY on the two answers no amount of retrying can change: an
+    account the site itself refuses, and a balance smaller than one stake.
+    Everything inconclusive -- a site with no HTTP login (winclash, funcrash),
+    a firewall answering instead of the app, an unparseable reply -- GOES
+    AHEAD: the browser path is the authority here, and blocking a real run on
+    a probe that itself failed would be the worse of the two mistakes.
+
+    Added 2026-12-20 after starexch Stock Market run #13 spent 4m44s and 8
+    logins to end on "Could not open the tables" in front of a client."""
+    try:
+        prof = profile_for(site_url or SITE_URL)
+    except Exception:
+        return None, None
+    if not prof.supports_http_login:
+        return None, None
+    checks = (("banker", game.side_a_label, banker_creds, proxy),
+              ("player", game.side_b_label, player_creds, player_proxy or proxy))
+    for key, label, creds, px in checks:
+        try:
+            r = http_check_account_balance(creds["username"], creds["password"],
+                                           site_url, px)
+        except Exception:
+            continue                      # inconclusive -- let the browser try
+        if r.get("infra_block") or not isinstance(r, dict):
+            continue                      # the edge answered, not the app
+        if not r.get("ok"):
+            msg = (r.get("messages") or ["the site refused the login"])[0]
+            return (f"{label} account {creds['username']}: the site refused it "
+                    f"before the run started — {str(msg)[:160]} No table was "
+                    f"opened and no money moved.", "account_not_ready")
+        bal = r.get("balance")
+        if bal is not None and bal < amount:
+            return (f"{label} account {creds['username']} holds ₹{bal:,.2f}, "
+                    f"which is less than the ₹{amount} stake, so it cannot play "
+                    f"even one round. No table was opened and no money moved.",
+                    f"{key}_out_of_balance")
+    return None, None
 
 
 def run_paired_hedge(banker_creds, player_creds, amount, rounds,
@@ -5400,6 +5548,20 @@ def run_paired_hedge(banker_creds, player_creds, amount, rounds,
                "started_at": _now_iso(), "ended_at": None, "game": game.key,
                "start_balance": {"banker": None, "player": None},
                "final_balance": {"banker": None, "player": None}}
+
+    # PREFLIGHT. Ask the SITE about both accounts before spending any browser.
+    # A seat costs ~40s, a login the site counts against a per-IP and per-
+    # account limit, and one of Evolution's rationed per-account launches -- so
+    # a run that was never going to work took ~5 minutes to say so and left
+    # both accounts throttled for the next one. This costs one ~2s HTTP login
+    # per side. It refuses ONLY on answers that cannot improve by trying.
+    refusal, pre_reason = _hedge_preflight(banker_creds, player_creds, amount,
+                                           site_url, proxy, player_proxy, game)
+    if refusal:
+        summary["stop_reason"] = pre_reason
+        summary["messages"].append(refusal)
+        summary["ended_at"] = _now_iso()
+        return summary
 
     ctx_b = ctx_p = gp_b = gp_p = fr_b = fr_p = bridge_proc = None
     player_bridge_proc = None

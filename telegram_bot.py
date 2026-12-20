@@ -3235,6 +3235,9 @@ _REASON_LABEL = {
     "stopped_by_user": "Stopped by you",
     "no_open_window": "Missed the betting window too many times in a row",
     "setup_failed": "Could not open the tables",
+    # Refused by the HTTP preflight before any browser opened -- see
+    # main._hedge_preflight. Nothing was opened and no money moved.
+    "account_not_ready": "Checked before starting — the site refused the account",
     "different_tables": "Accounts landed on different tables",
     "repeated_unhedged_exposure": "Too many one-sided landings in a row",
     "max_attempts_exceeded": "Gave up retrying before reaching the requested rounds",

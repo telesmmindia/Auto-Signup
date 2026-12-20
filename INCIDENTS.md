@@ -26,6 +26,88 @@ Template:
 
 ---
 
+## 2026-12-20 — starexch Stock Market: the SETUP RETRY was what killed the seat
+
+- **Seen as:** operator, in front of a client: `/run 8 100 3` →
+  `⚠️ Run #13 finished · Rounds hedged 0/3 · 🛑 Could not open the tables ·
+  game tab opened but its UI frame never loaded for rekhagupta9781`, after
+  **4m44s**. Every starexch Stock Market run since 2026-12-10 has ended this
+  way (runs #4 #5 #6 #6 #7 #13 all `setup_failed`, 0 rounds).
+- **The run log is the whole story, and it exonerates the proxy and the site:**
+
+  | 11:50:08 | **UP `umeshtandon3272` ✅ Table ready** — same minute, same site, same route |
+  | 11:50:22 | DOWN attempt 1/4 failed: **`Evolution's lobby frame never appeared`** |
+  | 11:51:30 | DOWN attempt 2/4 failed: `game tab opened but its UI frame never loaded` |
+  | 11:52:36 | DOWN attempt 3/4 — same |
+  | 11:53:43 | DOWN attempt 4/4 — same |
+
+  Attempt 1 **launched the game perfectly**: the entry Baccarat table was open
+  and alive, and only the hop into Evolution's own lobby failed. The retry
+  ladder's answer to that is to throw the whole context away and **log in and
+  launch again** — and every relaunch after that was refused outright. So the
+  retry that exists to rescue a seat is what destroyed it: it spent the
+  account's rationed Evolution launches (~2, then ~30-60 min — INCIDENTS
+  2026-12-19) on an attempt that never needed a new launch at all.
+- **It poisons the NEXT run too.** Four logins for one account inside three
+  minutes also trips the site's own login throttle: 20 minutes later
+  `verify_stockmarket.py` could not log `rekhagupta9781` in at all
+  (`session never became authenticated`), and nor could pair 7's
+  `8178301264`, rested since the night before. Both accounts' credentials were
+  **fine** — an HTTP check (`diagnose_account`, ~2s) answered `ok` with a real
+  balance for all four. So "login failed … credentials rejected or throttled"
+  was the throttle, and the throttle was our own doing.
+- **Seen before?** Yes, and misread every time as the proxy or the site —
+  2026-12-19 ("Evolution refuses ~88% of seat attempts"), 12-11, 12-10,
+  12-03…12-08 (which wrote off a whole proxy range). The ~88% figure is partly
+  this: those sweeps retried the same account, and from the second launch on
+  they were measuring the throttle, not the address. The per-account limit was
+  only established on **2026-12-19**, the day before — one day after the retry
+  ladder's last change — and nobody reconciled the two.
+- **Fix (`main.py`), three changes:**
+  1. **The lobby hop is retried IN THE OPEN TAB** (`_LOBBY_HOP_TRIES`, 3), with
+     a re-settle (`wait_for_live_table`) between tries, because the documented
+     reason a LOBBY click is ignored is an entry table that is not live yet.
+     This costs **no launch**. Only LOBBY, the search box and the wanted tile
+     are ever clicked — a stray click in a live baccarat table could place a
+     real bet.
+  2. **A refused launch is never retried** (`_is_launch_refusal`), the same
+     fail-fast rule the account-level session drop already had, and for the
+     same reason: a relaunch inside the run cannot succeed, it only extends
+     the cooldown and wastes minutes in front of the client.
+  3. **The failure now says what Evolution actually showed**
+     (`_describe_game_tab`): a launch refusal is reported as
+     `Evolution REFUSED to launch the game for <user> -- it answered: 'Code
+     2021 …'` with the cooldown named, instead of the bare "its UI frame never
+     loaded", which says only that we could not find something. Ten days of
+     wrong answers came out of that gap.
+- **Also added: an HTTP PREFLIGHT before any browser opens**
+  (`_hedge_preflight`, called at the top of `run_paired_hedge`). One ~2s login
+  per side answers the two questions that decide the run outright, and it
+  refuses **only** on what retrying cannot change: an account the site itself
+  refuses, and a balance smaller than one stake. Anything inconclusive — a
+  site with no HTTP login (winclash, funcrash), a firewall answering instead
+  of the app, an unparseable reply — **goes ahead**, because blocking a real
+  run on a probe that itself failed is the worse mistake. Verified live on the
+  real pairs: pair 7 at ₹100 is refused in seconds (`UP account 8178301264
+  holds ₹80.84, which is less than the ₹100 stake … No table was opened and no
+  money moved`, reason `banker_out_of_balance`), pair 8 at ₹100 and ₹10 goes
+  ahead. New reason `account_not_ready` labelled in `telegram_bot.py` (the
+  VPS's own diverged copy patched in place, backup
+  `telegram_bot.py.bak-preflight`).
+- **What to check if it returns:** read WHICH side failed and WHAT the new
+  message names. "Evolution REFUSED … Code 2021" is the account's cooldown —
+  give it 30-60 min or use a different account, and do **not** re-run
+  immediately. "Evolution's lobby frame never appeared" after 3 in-tab tries
+  is the hop itself, and `probe_provider_lobby.py` is the read-only tool.
+  A seat that fails while the OTHER side seats in the same minute is never the
+  proxy — check the account before the address, the 2026-12-19 lesson.
+- ⚠️ **Not yet proven: that a /run now completes.** The fix removes the
+  self-inflicted half; whether the hop's own flakiness still costs seats needs
+  a real `/run 8 10 1` (₹10 is the Stock Market minimum, and pair 8 holds ₹306
+  a side). Both pair-8 accounts were in the login throttle at the time of
+  writing — this fix stops that being re-earned, it cannot clear one already
+  running.
+
 ## 2026-12-20 — playkaro365 signup: a CORRECT OTP reported as "wrong/expired code"
 
 - **Seen as:** operator, in chat: "even after correct otp it says wrong otp".
