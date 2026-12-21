@@ -26,6 +26,79 @@ Template:
 
 ---
 
+## 2026-12-21 — account controller bot: a graceful `kill` hangs for minutes, so every restart needs `kill -9`
+- **Seen as:** `Application is stopping. This might take a moment.` and then
+  nothing — the keepalive loop keeps logging for 2-3 minutes while the process
+  refuses to exit (2026-12-19 20:32, 2026-12-21 11:29). On 2026-12-18 18:53 it
+  stopped one step later instead: `Application.stop() complete` printed and
+  `all accounts disconnected.` never did.
+- **Cause:** two different stalls, neither reachable from a PTB hook because
+  each one IS the step that hangs. (1) `Application.stop()` waits for the
+  update queue to drain, and this bot does **not** set `concurrent_updates`,
+  so updates are processed one at a time — a single handler that never returns
+  holds the queue open for ever. (2) `_post_shutdown` disconnected every
+  pooled client **sequentially**, so one client that will not hang up blocks
+  all the rest.
+- **Seen before?** yes — 2026-12-19 (recorded there as still open).
+- **Fix:** `shutdown_watchdog()` watches `Application.running`, which goes
+  False the moment stop() begins, and force-exits after
+  `CONTROLLER_SHUTDOWN_GRACE` (45s), first logging the update-queue depth and
+  a stack for every pending task — so the next hang names its own cause. The
+  disconnect sweep now runs concurrently under `CONTROLLER_DISCONNECT_TIMEOUT`
+  (20s), and the keepalive / initial-connect loops stop opening new
+  connections once a shutdown starts. Verified live: a plain `kill` now exits
+  in **4ms** (`stop() complete`, 20 accounts disconnected, wrapper restarted),
+  against 3 minutes and a `kill -9` before.
+- ⚠️ **The watchdog's first version force-exited every 45s on a healthy boot.**
+  It is started from `post_init`, which runs **before** `Application.start()`,
+  so `running` is False there and "has not started yet" read as "has stopped":
+  it set the shutdown flag, stopped the connect walk at 1/800, and killed the
+  process 45s later, on every restart. Caught within one restart cycle because
+  the log said `initial connect: stopping at 1/800 -- shutting down`. It now
+  waits for `running` to go True first. **Any future watcher of an
+  Application's state must make that distinction.**
+- **If it comes back:** `grep 'shutdown watchdog' account_controller_bot.log` —
+  if it fired, the lines under it name the queue depth and the task that was
+  stuck. A stuck *handler* is the likely one, and the real cure for that is
+  `concurrent_updates`, which is **not** set here (it would let two fan-out
+  commands run at once — a deliberate choice, not an oversight).
+
+## 2026-12-20 — account controller bot: "No active account." on every single-account command
+- **Seen as:** `/me` and `/react <link> <emojis> <n>` both answered
+  `No active account.` and did nothing. Fan-outs were unaffected.
+- **Cause:** **no row had `active=1`** — checked directly: 810 accounts, the
+  flag zero on all of them. Single-account commands (`/me`, `/react`, `/send`,
+  `/join`, `/view`, …) all go through `active_account()`; the fan-outs go
+  through `_pool()`, which is why only half the bot looked broken.
+  Nothing sets `active` except two paths and both were bypassed:
+  `add_account()` auto-selects only when the insert leaves **exactly one** row,
+  and `remove_account()` promotes a successor only when the row it deletes was
+  the active one. The ids start at **814** with a single gap in 814..1624, so
+  the table was **emptied directly in the database**, not through
+  `/removeaccount` — that wipe cleared the flag and nothing since re-set it.
+- **Seen before?** no.
+- **Fix (two parts):**
+  1. Immediate: set `active=1` on id 814, the same two statements
+     `set_active()` runs. **No restart needed** — `active_account()` reads the
+     DB on every call.
+  2. Durable: `active_account()` now **auto-selects** when nothing is active,
+     preferring `revoked=0 AND frozen=0` → `revoked=0` → `frozen=0` → any, by
+     lowest id, logging `no account was active -- auto-selected <id>`. It
+     returns None only when there are genuinely no accounts. Frozen ranks low
+     because it is a deliberate choice; revoked ranks last because the command
+     then fails naming the **real** reason ("no longer authorized") rather than
+     a bare "no active account". Tested offline against a throwaway DB: 11
+     cases, including "an existing active row is untouched", each skip rule,
+     all-revoked, no-accounts, and a **pre-migration DB with no
+     revoked/frozen columns** (falls through `sqlite3.OperationalError`).
+- **If it comes back:** it should not — but "No active account." now means
+  **zero accounts exist**, not "none selected". Check
+  `SELECT COUNT(*) FROM accounts`. The other ~9 call sites still print the
+  same bare string and only one mentions `/select`.
+- ⚠️ **Part 2 is patched on disk but NOT live** — it needs a restart, and that
+  costs a **~100-minute** reconnect walk (800 live accounts at 10 per 75s), so
+  it waits for a quiet moment. The symptom is already gone via part 1.
+
 ## 2026-12-20 — playkaro365 signup: a refused IP was hammered, not rested
 
 - **Seen as:** `#10783 nehadesa9883: FAILED -- Register rejected: Something

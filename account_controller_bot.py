@@ -127,6 +127,12 @@ KEEPALIVE_SECS = float(os.environ.get("CONTROLLER_KEEPALIVE_SECS", "60") or "60"
 CONNECT_BATCH = int(os.environ.get("CONTROLLER_CONNECT_BATCH", "10") or "10")
 CONNECT_SPACING_SECS = float(os.environ.get("CONTROLLER_CONNECT_SPACING", "3") or "3")
 CONNECT_BATCH_PAUSE_SECS = float(os.environ.get("CONTROLLER_CONNECT_BATCH_PAUSE", "45") or "45")
+# How long a graceful shutdown is allowed to take before the process is forced
+# out (see shutdown_watchdog). Generous enough for a real teardown of a big
+# roster, short enough that a restart is never a wait.
+SHUTDOWN_GRACE_SECS = float(os.environ.get("CONTROLLER_SHUTDOWN_GRACE", "45") or "45")
+# How long the whole disconnect sweep in _post_shutdown may take.
+DISCONNECT_TIMEOUT_SECS = float(os.environ.get("CONTROLLER_DISCONNECT_TIMEOUT", "20") or "20")
 
 _master_raw = os.environ.get("MASTER_ADMIN_ID", "")
 MASTER_IDS = {int(x) for x in _master_raw.replace(",", " ").split() if x.strip().isdigit()}
@@ -563,6 +569,83 @@ async def account_client(acc_row):
 # not-yet-connected accounts all at once.
 _initial_connect_done = False
 
+# True once python-telegram-bot has begun stopping. The background loops below
+# read it so they stop opening NEW Telegram connections while the process is
+# being torn down -- connecting an account during shutdown only creates one
+# more client that then has to be disconnected.
+_shutting_down = False
+
+
+def _dump_pending_tasks():
+    """Log what is still running. A hang that forces the watchdog's hand should
+    leave behind the name of whatever was stuck, so the next one is diagnosed
+    from the log instead of from guesswork."""
+    try:
+        tasks = [t for t in asyncio.all_tasks() if not t.done()]
+    except Exception as e:  # no running loop
+        log.warning("shutdown watchdog: could not list tasks: %s", e)
+        return
+    log.warning("shutdown watchdog: %d task(s) still pending", len(tasks))
+    for t in tasks[:20]:
+        try:
+            stack = t.get_stack(limit=3)
+            where = " <- ".join(
+                f"{f.f_code.co_name}:{f.f_lineno}" for f in reversed(stack)
+            ) or "no stack"
+        except Exception:
+            where = "stack unavailable"
+        log.warning("  still running: %s -- %s", t.get_name(), where)
+
+
+async def shutdown_watchdog(app):
+    """Force the process out if a graceful shutdown stalls.
+
+    PTB's shutdown can hang in places no hook of ours can reach, because they
+    ARE the thing that hangs:
+
+      * ``Application.stop()`` waits for the update queue to drain, so a single
+        handler that never returns keeps the process alive indefinitely --
+        observed 2026-12-19 and 2026-12-21, where "Application is stopping"
+        was the last word for ~3 minutes until a ``kill -9``.
+      * ``post_shutdown`` can hang too -- 2026-12-18, where stop() finished and
+        "all accounts disconnected." never printed.
+
+    Neither is reachable from post_stop or post_shutdown (both run after the
+    stalling step), so this watches ``Application.running`` instead, which goes
+    False the moment stop() begins. The wrapper script restarts the bot
+    afterwards, so a forced exit costs one extra restart and nothing else --
+    which is exactly what the manual ``kill -9`` was already doing, only now it
+    happens by itself and writes down why.
+    """
+    global _shutting_down
+    # post_init runs BEFORE Application.start(), so `running` is still False
+    # here on a perfectly healthy boot. Waiting for it to go True first is what
+    # separates "has not started yet" from "has stopped" -- without this the
+    # watchdog declares a shutdown the instant it is created, stops the initial
+    # connect, and force-exits 45s later, over and over.
+    while not app.running:
+        await asyncio.sleep(0.1)
+    while app.running:
+        await asyncio.sleep(0.5)
+    _shutting_down = True
+    log.info("shutdown started -- allowing %ss to finish cleanly", SHUTDOWN_GRACE_SECS)
+    deadline = time.monotonic() + SHUTDOWN_GRACE_SECS
+    while time.monotonic() < deadline:
+        await asyncio.sleep(0.5)
+    log.warning(
+        "shutdown watchdog: still alive %ss after the stop began -- exiting now",
+        SHUTDOWN_GRACE_SECS,
+    )
+    try:
+        log.warning(
+            "shutdown watchdog: %d update(s) still queued", app.update_queue.qsize()
+        )
+    except Exception:
+        pass
+    _dump_pending_tasks()
+    logging.shutdown()  # flush the log file before the hard exit
+    os._exit(0)
+
 
 async def connect_all_accounts():
     """Bring every stored account online GRADUALLY (see the CONNECT_* config):
@@ -579,6 +662,9 @@ async def connect_all_accounts():
     total = len(rows)
     up = 0
     for i, r in enumerate(rows, 1):
+        if _shutting_down:
+            log.info("initial connect: stopping at %d/%d -- shutting down", i - 1, total)
+            return
         try:
             await ensure_client(r)
             up += 1
@@ -600,9 +686,13 @@ async def keepalive_loop():
     while True:
         try:
             await asyncio.sleep(KEEPALIVE_SECS)
+            if _shutting_down:
+                break
             if not _initial_connect_done:
                 continue  # let the gradual connector bring accounts up first
             for r in list_accounts():
+                if _shutting_down:
+                    break  # don't open new connections during a teardown
                 if _is_revoked(r):
                     continue  # dead session: retrying it can never succeed
                 c = CLIENTS.get(r["id"])
@@ -2207,18 +2297,50 @@ async def _post_init(app):
     # Telegram at once), and start the keepalive backstop.
     app.bot_data["initial_connect_task"] = asyncio.create_task(connect_all_accounts())
     app.bot_data["keepalive_task"] = asyncio.create_task(keepalive_loop())
+    app.bot_data["shutdown_watchdog_task"] = asyncio.create_task(shutdown_watchdog(app))
     log.info("startup: %d accounts to connect gradually (batch %d, %ss gap, %ss pause)",
              len(list_accounts()), CONNECT_BATCH, CONNECT_SPACING_SECS, CONNECT_BATCH_PAUSE_SECS)
 
 
 async def _post_shutdown(app):
+    """Disconnect every pooled client, under a deadline.
+
+    This used to disconnect them ONE AT A TIME, which on a roster of several
+    hundred is slow at best -- and on 2026-12-18 it hung outright: stop() had
+    finished and "all accounts disconnected." never printed, because a single
+    client's disconnect never returned and every other account was queued
+    behind it. They are independent, so they go together now, and the whole
+    sweep is bounded: the process is exiting either way, and an account that
+    will not hang up is not worth staying alive for.
+    """
+    global _shutting_down
+    _shutting_down = True
     for key in ("initial_connect_task", "keepalive_task"):
         task = app.bot_data.get(key)
         if task:
             task.cancel()
-    for acc_id in list(CLIENTS.keys()):
-        await drop_client(acc_id)
-    log.info("all accounts disconnected.")
+    acc_ids = list(CLIENTS.keys())
+    started = time.monotonic()
+    try:
+        await asyncio.wait_for(
+            asyncio.gather(*(drop_client(i) for i in acc_ids), return_exceptions=True),
+            timeout=DISCONNECT_TIMEOUT_SECS,
+        )
+        log.info("all accounts disconnected (%d in %.1fs).", len(acc_ids), time.monotonic() - started)
+    except asyncio.TimeoutError:
+        # drop_client() removes an account from CLIENTS before it awaits the
+        # disconnect, so the pool is no measure of who is still hanging on --
+        # report what was asked rather than a number that reads as zero.
+        log.warning(
+            "disconnect sweep gave up after %ss -- %d account(s) had been asked "
+            "to hang up; exiting anyway",
+            DISCONNECT_TIMEOUT_SECS, len(acc_ids),
+        )
+    # Cancelled LAST, so the watchdog is still armed while the sweep above runs
+    # -- that sweep is one of the places shutdown has actually hung.
+    wd = app.bot_data.get("shutdown_watchdog_task")
+    if wd:
+        wd.cancel()
 
 
 async def on_error(update, context):
