@@ -26,6 +26,40 @@ Template:
 
 ---
 
+## 2026-12-21 — playkaro365 signup: the ROTATING gateway was being rationed at 6/hour, "All 4 proxies have used their hourly limit"
+- **Seen as:** minutes after the switch to the rotating mobile gateway, and
+  right after a **successful** fast signup (`accounts.db` #11185), chat said
+  `[#1] All 4 proxies have used their hourly limit (6 signups each). Waiting
+  ~3 min for one to free up — no phone number has been spent.` **Four**
+  candidates — i.e. the gateway was being counted as the fourth address.
+- **Cause:** our own config, not the site. `_pick_signup_proxy()` has two
+  paths, and the comment that says a rotating gateway must **never** be capped
+  ("a fresh IP per connection, so counting it as one address would be wrong")
+  sits **inside the `static_mix` branch**. With `static_mix` unset the code
+  falls through to the plain `/proxycap` path, which rations every candidate
+  alike — so `gw.dataimpulse.com:823` was limited to 6 signups an hour despite
+  having no per-IP limit to protect. `_proxy_usage_last_hour()` counts by
+  `_proxy_label()`, which is `host:port`, so every exit the gateway hands out
+  tallies against that one label.
+- **Seen before?** no — this is the first instance here to run a rotating main
+  **with** a cap. The other three rotating bots (playcric365, funcrash,
+  spin24star) have run `static_mix=4` since 2026-12-09 and so never hit it.
+- **Fix:** `static_mix=4` on this instance (bot stopped, settings file edited,
+  restarted — backup `…bak-staticmix-20261221`). Main stays the uncapped
+  workhorse, ~1 signup in 4 goes to a fixed pool IP, and those stay rested and
+  capped as before. `/proxycap off` would also have worked but leaves the
+  fixed fallbacks unrationed.
+- **Also settled the same evening:** **playkaro365's `--fast` path is now
+  PROVEN** — #11185 `ektapate7688`, status `success`, through the gateway with
+  btag `231165` credited, OTP accepted. That was the step coded from the
+  site's own JavaScript and never watched with a real SMS code.
+- **If it comes back:** read how many proxies the wait message names. More
+  than the fixed pool holds means the gateway is in the tally — check
+  `static_mix` is set. The gateway having "used its hourly limit" is always
+  our accounting, never the site.
+
+---
+
 ## 2026-12-21 — playkaro365 signup: bot idle, "All 3 proxies have used their hourly limit"
 - **Seen as:** in chat, `[#1] All 3 proxies have used their hourly limit
   (6 signups each). Waiting ~10 min for one to free up -- no phone number has

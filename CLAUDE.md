@@ -758,16 +758,22 @@ they are listed explicitly. The btag route is winclash's (`/?btag=` → 302
     invalidates it before REGISTER — spin24star, 1 in 5), while over plain
     HTTP there is no page load and no token to invalidate. If fast is ever
     turned back off, put it back on fixed IPs in the same breath.
-  - ⚠️ **The fast path still has not been watched with a real SMS code.**
-    The browser path is proven (12 accounts, 2026-12-20); the `205`, the
-    confirm round trip and the second register POST are coded from the
-    site's own JavaScript. **Do one `/newacc` and read the `accounts.db`
-    row before running volume.** A wrong status still reaches
-    `result["messages"]`, so it will say so rather than fail silently.
-  - `/staticmix 4` is the documented next lever if the metered mobile plan
-    runs dry (`407 TRAFFIC_EXHAUSTED`) — it is what the other three
-    rotating bots run. Not set here yet. All 16 fixed proxies answered
-    playkaro365 with a clean 200 and no challenge when checked 2026-12-19.
+  - **The fast path is PROVEN as of 2026-12-21** — `accounts.db` #11185
+    (`ektapate7688`, `proxy gw.dataimpulse.com:823`, `referral_code
+    231165`, status `success`), OTP typed and accepted. So the `205`, the
+    confirm round trip and the second register POST all work; this was the
+    one step written from the site's JavaScript and never watched.
+  - ⚠️ **`static_mix` must be set whenever `main` is a rotating gateway
+    AND a `/proxycap` is in force**, and it is `4` here. It is not merely
+    the traffic-offload lever its own section describes: the exemption
+    that stops the gateway being rationed lives **inside the static-mix
+    branch** of `_pick_signup_proxy()`. Without it the code falls through
+    to the plain cap path, which counts `gw.dataimpulse.com:823` as one
+    address and stops at 6 signups an hour — the bot then reported "All 4
+    proxies have used their hourly limit" and waited, with a rotating
+    proxy that has no per-IP limit at all (INCIDENTS 2026-12-21).
+    All 16 fixed proxies answered playkaro365 with a clean 200 and no
+    challenge when checked 2026-12-19.
   - **The btag is set** (`231165`, by the operator on 2026-12-20) and the
     cookie was confirmed landing on every signup that was not stopped by
     the WAF wall — the log says `affiliate cookie present (btag …)` per
@@ -2026,6 +2032,14 @@ earlier per-chat design.
   `407 TRAFFIC_EXHAUSTED`) onto free fixed IPs for a slice of the volume,
   **without** giving up the rotating proxy that dodges the per-IP signup
   limit for the bulk.
+  - ⚠️ **It is also the ONLY thing that exempts a rotating main from
+    `/proxycap`.** The exemption below lives inside this feature's branch of
+    `_pick_signup_proxy()`, so a rotating gateway + a cap + **no**
+    `static_mix` falls through to the plain cap path and rations the gateway
+    as if it were one address — which is exactly the reading this file calls
+    wrong. Measured on playkaro365 2026-12-21: cap 6, four candidates, "All 4
+    proxies have used their hourly limit" and the bot waiting. If a bot has a
+    rotating main and a cap, it needs a `static_mix` (or `/proxycap off`).
   - Only meaningful when the main proxy is a rotating gateway AND `/proxypool`
     holds fixed IPs. The rotating `main` stays the workhorse and is **never
     capped** (`_pick_signup_proxy()` returns it before the `/proxycap` path —
