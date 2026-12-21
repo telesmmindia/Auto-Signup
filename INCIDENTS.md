@@ -26,6 +26,42 @@ Template:
 
 ---
 
+## 2026-12-21 — playkaro365 signup: bot idle, "All 3 proxies have used their hourly limit"
+- **Seen as:** in chat, `[#1] All 3 proxies have used their hourly limit
+  (6 signups each). Waiting ~10 min for one to free up -- no phone number has
+  been spent.` after `the site is blocking signups from this proxy right now`.
+  Log: `{"statusCode":"301","msg":"Something went wrong. Please try again
+  after sometime","message_class":"danger"}`.
+- **Cause:** not a fault. The instance shipped on **three FIXED IPs** with
+  `proxy_hourly_cap=6`, i.e. a hard ceiling of 18 signups/hour, and
+  playkaro365's per-IP refusal was spending them faster than the cap released
+  them. The wait is `_wait_for_free_proxy()` working as designed -- it holds
+  rather than burn a real number on an address the site is known to refuse.
+- **Seen before?** yes -- the per-IP refusal itself is 2026-12-20, and the WAF
+  closing on fixed IPs at volume is the same day.
+- **Fix:** operator asked for the rotating proxy. Switched to the **DataImpulse
+  MOBILE gateway** (`gw.dataimpulse.com:823`, the `__cr.in` login the other
+  three rotating signup bots run on) **together with `fast=True`** -- rotating
+  must never be paired with the BROWSER path, because the AWS WAF token is
+  bound to the exit IP that minted it and a per-connection gateway invalidates
+  it before REGISTER (spin24star, 1 success in 5). The three fixed IPs moved
+  into `/proxypool` as fallbacks, cap left at 6. Settings file edited on the
+  VPS with the bot stopped (it rewrites that file whole on save), backup
+  `bot_settings.playkaro365.signup.json.bak-rotating-20261221`, then restarted
+  in tmux window 48.
+- **⚠️ Still unproven:** playkaro365's fast path has never been run with a real
+  SMS code -- the `205`, the confirm round trip and the second register POST
+  are coded from the site's JavaScript. **Do one `/newacc` and check the row in
+  `accounts.db` before running volume.**
+- **If it comes back:** if correct codes start failing, the suspect is the OTP
+  POST leaving from a different mobile IP than the register POST (playcric365's
+  open question, same gateway) -- the answer there is DataImpulse sticky ports,
+  one per signup. If the gateway answers `407 TRAFFIC_EXHAUSTED`, the metered
+  mobile plan has run dry and is shared with the bit.ly bot; `/staticmix 4`
+  offloads ~25% onto the fixed pool, as the other three rotating bots run.
+
+---
+
 ## 2026-12-21 — starexch wager bot: every `/run` dies at login, while the balance checker reads the same accounts fine
 - **Seen as:** `login failed for <user>: Login did not complete (session never
   became authenticated -- credentials rejected or the login was throttled).`

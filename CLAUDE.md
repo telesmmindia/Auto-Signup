@@ -744,22 +744,30 @@ they are listed explicitly. The btag route is winclash's (`/?btag=` → 302
 - Config: `.env.playkaro365.signup.example`.
 - **Live on the VPS 2026-12-19** as **@Playkarosignup_bot** (tmux window
   "playkaro365 signup", log `logs_playkaro365_signup.log`, master
-  1250201381). It starts deliberately conservative, and the two settings
-  are the ones to revisit first:
-  - **`fast` is OFF.** The first real signups went through the BROWSER,
-    where the OTP steps are run by the site's own JavaScript, and **that
-    path is now proven** — 12 accounts on 2026-12-20. The fast path
-    reimplements those steps and still has not been watched with a real
-    code, so turn it on with `/fast on` and read the first row before
-    running volume on it.
-  - **A FIXED proxy, not the rotating gateway** (`43.247.29.58`, pool
-    `103.25.1.36` / `103.25.2.110`, three different ranges, `/proxycap 6`).
-    Browser + rotating gateway is the documented bad pairing — the WAF
-    token is bound to the exit IP that minted it, so a per-connection
-    gateway invalidates it before REGISTER is clicked (spin24star, 1 in 5).
-    Switch to the mobile gateway only together with `/fast on`. All 16
-    fixed proxies answered playkaro365 with a clean 200 and no challenge
-    when checked from the VPS that day.
+  1250201381).
+  - ⚠️ **Moved to the ROTATING mobile gateway + `fast` ON, 2026-12-21**, at
+    the operator's request — it had shipped conservative (fast OFF, three
+    fixed IPs, `/proxycap 6`) and spent all 18 of its hourly signups on
+    playkaro365's per-IP refusal, then sat in `_wait_for_free_proxy()`.
+    Main is now `gw.dataimpulse.com:823` (the `__cr.in` mobile login the
+    other three rotating signup bots run on); `43.247.29.58`,
+    `103.25.1.36` and `103.25.2.110` moved into `/proxypool` as fallbacks,
+    cap still 6. **The two settings move together and must stay together**:
+    browser + rotating is the documented bad pairing (the WAF token is
+    bound to the exit IP that minted it, so a per-connection gateway
+    invalidates it before REGISTER — spin24star, 1 in 5), while over plain
+    HTTP there is no page load and no token to invalidate. If fast is ever
+    turned back off, put it back on fixed IPs in the same breath.
+  - ⚠️ **The fast path still has not been watched with a real SMS code.**
+    The browser path is proven (12 accounts, 2026-12-20); the `205`, the
+    confirm round trip and the second register POST are coded from the
+    site's own JavaScript. **Do one `/newacc` and read the `accounts.db`
+    row before running volume.** A wrong status still reaches
+    `result["messages"]`, so it will say so rather than fail silently.
+  - `/staticmix 4` is the documented next lever if the metered mobile plan
+    runs dry (`407 TRAFFIC_EXHAUSTED`) — it is what the other three
+    rotating bots run. Not set here yet. All 16 fixed proxies answered
+    playkaro365 with a clean 200 and no challenge when checked 2026-12-19.
   - **The btag is set** (`231165`, by the operator on 2026-12-20) and the
     cookie was confirmed landing on every signup that was not stopped by
     the WAF wall — the log says `affiliate cookie present (btag …)` per
