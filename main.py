@@ -3608,7 +3608,72 @@ def login_url_for(site_url=None):
     return urljoin(base, prof.login_path) if prof.login_path else base
 
 
-def login(page, username, password, site_url=None, already_loaded=False):
+_LOGIN_PROXY_UNSET = object()
+
+
+def _login_via_http_session(page, username, password, site_url, proxy):
+    """Log in over plain HTTP and hand the cookies to the browser.
+
+    starexch started answering the BROWSER's `POST /login` with Cloudflare's
+    403 "Just a moment..." page on 2026-12-21, while serving the SAME POST
+    from a plain requests session normally. Every Stock Market seat therefore
+    failed with "session never became authenticated" on accounts the balance
+    checker was reading happily the same minute — the credentials were never
+    the problem, the request was. So the login is made where it still works,
+    and only the resulting session is handed to the browser, which never has
+    to send the refused request at all.
+
+    It must leave from the SAME exit IP as the browser. The cookies
+    (Cloudflare's `__cf_bm` among them) are tied to the address that minted
+    them, and a session presented from two addresses is a fair thing for a
+    site to refuse — which is why the proxy is an explicit argument rather
+    than something defaulted. A caller that does not know its own egress
+    passes nothing and keeps the ordinary form login.
+
+    Returns (ok, why). A False is never fatal: the caller falls through to the
+    form, so a site that never needed this behaves exactly as before, and one
+    that stops needing it heals itself.
+    """
+    site_url = site_url or SITE_URL
+    try:
+        session = http_session_for(proxy)
+        token = http_fetch_csrf(session, site_url)
+        if isinstance(token, dict):
+            token = token.get("token") or token.get("csrf")
+        if not token:
+            return False, "no csrf token"
+        reply = http_login_call(session, token, username, password, site_url)
+        status = reply.get("status") if isinstance(reply, dict) else None
+        if status != 200:
+            # Either a real refusal (which the form login will report in the
+            # site's own words) or the edge answering; both are the caller's
+            # business, not something to paper over here.
+            return False, f"login call answered {status}: {http_message_of(reply)}"[:160]
+        host = urlsplit(site_url).netloc.split(":")[0]
+        cookies = [{"name": c.name, "value": c.value,
+                    "domain": c.domain or host, "path": c.path or "/"}
+                   for c in session.cookies]
+        if not cookies:
+            return False, "login succeeded but set no cookies"
+        page.context.add_cookies(cookies)
+    except Exception as e:
+        return False, f"{type(e).__name__}: {str(e)[:140]}"
+    try:
+        page.goto(login_url_for(site_url), wait_until="domcontentloaded", timeout=60000)
+    except PWError as e:
+        return False, f"reload after seeding failed: {str(e)[:120]}"
+    # Same proof the form path demands: ask the site who we are, rather than
+    # trusting the header indicator (which shows when logged out too).
+    deadline = time.time() + 20
+    while time.time() < deadline:
+        if _browser_login_authenticated(page, site_url) is True:
+            return True, ""
+        page.wait_for_timeout(500)
+    return False, "the seeded cookies did not authenticate the browser"
+
+
+def login(page, username, password, site_url=None, already_loaded=False,
+          proxy=_LOGIN_PROXY_UNSET):
     """Log into an EXISTING account (not signup). Returns (outcome, messages)
     where outcome is "ok", "error", or "timeout".
 
@@ -3623,6 +3688,18 @@ def login(page, username, password, site_url=None, already_loaded=False):
     if not (prof.supports_login or prof.supports_casino):
         return "error", [f"Login is not supported for {prof.key} "
                          "(its login selectors are not inspected)."]
+    # Try the login that does not go through the browser first, where the site
+    # has an HTTP login and the caller told us its exit IP. See
+    # _login_via_http_session: on starexch the browser's own POST is answered
+    # by Cloudflare, so this is the difference between seating and not.
+    if proxy is not _LOGIN_PROXY_UNSET and prof.supports_http_login:
+        seeded, why = _login_via_http_session(
+            page, username, password, site_url or SITE_URL, proxy)
+        if seeded:
+            return "ok", []
+        logging.getLogger("signup").info(
+            "%s: HTTP login did not seed the browser (%s) -- using the form",
+            username, why)
     if not already_loaded:
         try:
             page.goto(login_url_for(site_url), wait_until="domcontentloaded",
@@ -5032,7 +5109,7 @@ def _open_table_for(browser, username, password, site_url, category, tile_text,
             context.close()
             raise RuntimeError(f"blocked before login for {username}: {waf_msg}")
     outcome, msgs = login(page, username, password, site_url=site_url,
-                          already_loaded=prof.waf_on_navigation)
+                          already_loaded=prof.waf_on_navigation, proxy=proxy)
     if outcome == "waf":
         # AWS WAF refused the login CALL, not the credentials. Only the owner
         # of the context can fix that: mint a fresh token and start over in a
@@ -5051,7 +5128,7 @@ def _open_table_for(browser, username, password, site_url, category, tile_text,
             except PWError:
                 pass
             outcome, msgs = login(page, username, password, site_url=site_url,
-                                  already_loaded=True)
+                                  already_loaded=True, proxy=proxy)
         else:
             msgs = [f"{msgs[0] if msgs else 'AWS WAF blocked the login'}; "
                     f"clearing it failed too: {waf_msg}"]

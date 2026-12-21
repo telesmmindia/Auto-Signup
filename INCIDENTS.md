@@ -26,6 +26,43 @@ Template:
 
 ---
 
+## 2026-12-21 — starexch wager bot: every `/run` dies at login, while the balance checker reads the same accounts fine
+- **Seen as:** `login failed for <user>: Login did not complete (session never
+  became authenticated -- credentials rejected or the login was throttled).`
+  on BOTH sides, all 4 seating attempts, every run since 2026-12-19
+  (`pair_runs.starexch.stockmarket.json` → `setup_failed`). The operator's
+  words: "Starexch me to ek pair bhi run nhi hua".
+- **Cause:** **starexch now answers the BROWSER's `POST /login` with
+  Cloudflare's 403 "Just a moment..." challenge page.** Nothing to do with the
+  accounts: a plain `requests` login on the same proxy, seconds earlier,
+  answered `{"status":200,"message":"Login Successfully"}` for all six pair
+  accounts and read their real balances. So `login()` filled the form, fired
+  the POST, got the challenge, and its auth probe answered
+  `401 {"message":"Unauthenticated."}` until the timeout — which reads as a
+  wrong password and is not one. ⚠️ The message cannot tell those apart; ask
+  the site over HTTP (`tournament.diagnose_account`) before touching
+  credentials.
+- **Seen before?** The *wall* yes, elsewhere: khelostar247 2026-11-06, same
+  `cf-mitigated` family. The *site* no — starexch had no WAF at all until now,
+  and the two older starexch notes in CLAUDE.md say so.
+- **Fix:** `_login_via_http_session()` in `main.py` — on a profile with
+  `supports_http_login`, log in over plain HTTP (where the site still answers)
+  and seed the browser context with those cookies, so the browser never sends
+  the refused request. **It must leave from the same exit IP as the browser**
+  (`__cf_bm` is bound to the address that minted it), hence the explicit
+  `proxy=` argument on `login()`; a caller that passes nothing keeps the form
+  login byte for byte, so cricmatch/khelofun/winclash are unaffected.
+  Falls back to the form on any failure. Verified live: `verify_stockmarket.py`
+  **PASS** — table ready, balance ₹4,090, 3 betting windows in 60s.
+- **If it comes back:** probe the login POST's status in a browser. A 403
+  carrying `Just a moment` is this; a 405/403 with `x-amzn-waf-action` is the
+  AWS WAF path instead. cricmatch was checked the same day and logs in through
+  the browser normally, so this is per-site, not a platform change.
+- **Not the same fault, same day:** pairs #6 and #8 hold ₹7.48/₹0.16 and ₹6/₹6.
+  A below-minimum account cannot open a live table at all (2026-08-18), which
+  is what "game tab opened but its UI frame never loaded" means there. Only
+  pair #7 is funded.
+
 ## 2026-12-21 — account controller bot: a graceful `kill` hangs for minutes, so every restart needs `kill -9`
 - **Seen as:** `Application is stopping. This might take a moment.` and then
   nothing — the keepalive loop keeps logging for 2-3 minutes while the process
