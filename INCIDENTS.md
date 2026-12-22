@@ -26,6 +26,32 @@ Template:
 
 ---
 
+## 2026-12-22 — starexch signup bot: `/userstats` showed CRICMATCH's numbers
+- **Seen as:** on @starexchsignupbot, `/userstats` headed "Signups by user —
+  cricmatch" and listed the cricmatch bot's admins (@Pooja_sh06 195/253,
+  Laxmi Sharma 145/182) plus "Telegrum Telegrum 0/6".
+- **Cause:** at 17:21 the bot's URL was set back to
+  `https://starexch365.com?btag=230652`. The bot works out "which site am
+  I" from that URL, and the starexch profile only listed `starexch555.com`,
+  so starexch365 fell back to the default site, cricmatch. Same root as the
+  entry below: the "0/6" were this morning's failed starexch365 signups,
+  which were also saved with `site=cricmatch`. And the next signups would
+  have failed again, since starexch365 only redirects to starexch555.
+- **Seen before?** Yes — the entry below, same domain, same day. The fix
+  there was a `/seturl` by hand, which was undone hours later.
+- **Fix (code, so it can't recur):** `SiteProfile.host_aliases` +
+  `sites.canonical_url()`. starexch lists `starexch365.com` in its
+  hostnames (so it is recognised) and aliases it to `starexch555.com`;
+  `/seturl`, `/btag` and every signup start rewrite the host, keeping the
+  btag, and `/seturl` says so in chat. Other sites unchanged (checked).
+  VPS patched in place (backups `*.bak-alias-20261222`), settings URL
+  corrected to `starexch555.com?btag=230652`, only the starexch signup bot
+  restarted. 9 rows with `site=cricmatch` but a starexch URL relabelled
+  `starexch` in `accounts.db`.
+- **If it comes back:** a `/userstats` or `/export` heading naming the wrong
+  site means the bot's URL host is not in any profile's `hostnames` — check
+  `/url`, and add a new mirror domain to `hostnames` + `host_aliases`.
+
 ## 2026-12-22 — starexch signup: every signup "failed" with `Register rejected: {'message': ''}`
 - **Seen as:** chat `❌ [#1] Signup failed. (#11683)`, `(#11684)` … one per
   number, ~12s after "Submitting the signup form". Log:

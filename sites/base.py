@@ -19,6 +19,14 @@ class SiteProfile:
     hostnames: list                # host substrings that map a URL to this site
     sel: dict                      # this site's selectors (single values)
 
+    # Redirect-only domains: {alias host: real host}. A URL on an alias is
+    # rewritten to the real host before anything is sent (canonical_url()),
+    # because a 301 turns the register POST into a GET -- starexch365 ->
+    # starexch555 failed every signup with "Register rejected: {'message':
+    # ''}" (INCIDENTS 2026-12-22). The alias must also be in `hostnames` so
+    # the URL still resolves to this profile (and /userstats to this site).
+    host_aliases: dict = field(default_factory=dict)
+
     # Register trigger: "modal" (a JOIN button opens an in-page modal, e.g.
     # cricmatch) or "forced_join" (Khelo: several REGISTER buttons, one visible,
     # force-click it -- a game overlay intercepts a plain click).

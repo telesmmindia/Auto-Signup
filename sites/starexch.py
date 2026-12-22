@@ -55,7 +55,12 @@ from .cricmatch import GENERIC_RESULT_SELECTORS
 
 PROFILE = SiteProfile(
     key="starexch",
-    hostnames=["starexch555.com"],
+    # starexch365 is only a 301 to starexch555 on every path (2026-11-20).
+    # Listed so a starexch365 URL is still THIS profile -- unlisted, it fell
+    # back to cricmatch and /userstats showed cricmatch's numbers -- and
+    # aliased so nothing is ever posted to it.
+    hostnames=["starexch555.com", "starexch365.com"],
+    host_aliases={"starexch365.com": "starexch555.com"},
     register_trigger="modal",
     has_terms_checkbox=True,
     phone_taken_selector=".err_phone",

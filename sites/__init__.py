@@ -33,4 +33,23 @@ def profile_for(url):
     return DEFAULT_PROFILE
 
 
-__all__ = ["SiteProfile", "PROFILES", "DEFAULT_PROFILE", "profile_for"]
+def canonical_url(url):
+    """`url` with a redirect-only alias host swapped for the site's real host
+    (profile.host_aliases), keeping scheme, port, path and query -- so the
+    btag survives. Any other URL comes back unchanged."""
+    if not url:
+        return url
+    try:
+        parts = urlsplit(url)
+        host = (parts.hostname or "").lower()
+    except Exception:
+        return url
+    real = profile_for(url).host_aliases.get(host.removeprefix("www."))
+    if not real:
+        return url
+    netloc = real + (f":{parts.port}" if parts.port else "")
+    return parts._replace(netloc=netloc).geturl()
+
+
+__all__ = ["SiteProfile", "PROFILES", "DEFAULT_PROFILE", "profile_for",
+           "canonical_url"]

@@ -163,7 +163,7 @@ from telegram.error import NetworkError, TimedOut
 from telegram.ext import Application, CommandHandler, ContextTypes, MessageHandler, filters
 
 import db
-from sites import profile_for
+from sites import profile_for, canonical_url
 import mines
 from main import (
     SHOTS_DIR, SITE_URL, _ANTI_THROTTLE_ARGS,
@@ -1599,7 +1599,9 @@ async def begin_signup(update, chat_id, sub_id):
         if not await _wait_for_free_proxy(update, sub_id):
             return
         session.proxy = _pick_signup_proxy(new_signup=True)
-    session.site_url = global_settings.get("url")
+    # canonical_url: a redirect-only domain (starexch365) would turn the
+    # register POST into a GET -- even if one is already saved in settings.
+    session.site_url = canonical_url(global_settings.get("url"))
     session.sub_id = sub_id
     session.created_by_id = update.effective_user.id if update.effective_user else None
     session.created_by_name = _user_label(update.effective_user)
@@ -2218,9 +2220,15 @@ async def seturl(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not (url.startswith("http://") or url.startswith("https://")):
         await update.message.reply_text("URL must start with http:// or https://")
         return
-    global_settings["url"] = url
+    real = canonical_url(url)
+    global_settings["url"] = real
     save_settings()
-    await update.message.reply_text(f"🔗 Global site URL set: {url}")
+    note = ""
+    if real != url:
+        note = (f"\n↪️ {urlsplit(url).hostname} only redirects to "
+                f"{urlsplit(real).hostname}, so signups go there directly "
+                f"(btag kept).")
+    await update.message.reply_text(f"🔗 Global site URL set: {real}{note}")
 
 
 @require_role(is_master)
@@ -2253,7 +2261,8 @@ async def btag_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     code = context.args[0]
     parts = urlsplit(current_url)
-    new_url = urlunsplit((parts.scheme, parts.netloc, parts.path, f"btag={code}", parts.fragment))
+    new_url = canonical_url(urlunsplit(
+        (parts.scheme, parts.netloc, parts.path, f"btag={code}", parts.fragment)))
     global_settings["url"] = new_url
     save_settings()
     await update.message.reply_text(f"🏷 Global site URL set: {new_url}")
