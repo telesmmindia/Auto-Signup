@@ -830,6 +830,8 @@ if SIGNUP_ENABLED:
         BotCommand("fast", "Toggle HTTP-fast signup mode (no browser, cricmatch only)"),
         BotCommand("freenumber", "Toggle freeing the signup phone number after each account"),
         BotCommand("freenum", "Log into an account and free up its phone number"),
+        BotCommand("stopall", "Stop EVERY admin's signups now and block new ones"),
+        BotCommand("resume", "Allow signups again after /stopall"),
     ]
 if GAMEPLAY_ENABLED:
     MASTER_COMMANDS.append(
@@ -1556,6 +1558,8 @@ async def _wait_for_free_proxy(update, sub_id):
     deadline = time.time() + PROXY_WAIT_CEILING_SECS
     told = False
     while time.time() < deadline:
+        if _signups_paused():
+            return False
         if _pick_signup_proxy() is not None:
             return True
         if not told:
@@ -1578,6 +1582,9 @@ async def begin_signup(update, chat_id, sub_id):
     """Generate a new account and start a fresh session in lane sub_id.
     Shared by /newacc (each initial lane) and the continuous-mode
     auto-restart in handle_message() after that lane's signup finishes."""
+    if _signups_paused():
+        looping_chats.discard((chat_id, sub_id))
+        return
     session = Session()
     session.acct = gen_account(profile_for(session.site_url or BOT_SITE_URL))
     # A master-set fixed password (/setpassword) overrides the random one
@@ -1597,6 +1604,8 @@ async def begin_signup(update, chat_id, sub_id):
     # waits instead -- _auto_restart() keeps the loop alive across the wait.
     if session.proxy is None and _signup_proxy_candidates():
         if not await _wait_for_free_proxy(update, sub_id):
+            return
+        if _signups_paused() or (chat_id, sub_id) not in looping_chats:
             return
         session.proxy = _pick_signup_proxy(new_signup=True)
     # canonical_url: a redirect-only domain (starexch365) would turn the
@@ -1661,9 +1670,70 @@ async def begin_signup(update, chat_id, sub_id):
             f"{tag}📱 [#{sub_id}] Send the phone number to use for this signup.{fallback_note}")
 
 
+def _signups_paused():
+    """True after the master's /stopall, until /resume. Kept in
+    global_settings so a restart stays stopped -- a stop that a crash or
+    redeploy silently undid would not be a stop."""
+    return bool(global_settings.get("signups_paused"))
+
+
+@require_role(is_master)
+async def stopall_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Master's kill switch: end every lane of every admin right now (same
+    teardown as /cancel, for all chats) and refuse /newacc for everyone,
+    master included, until /resume. A phone number already sent is not
+    retried; an OTP not yet typed is simply never used."""
+    global_settings["signups_paused"] = True
+    save_settings()
+    affected = {}
+    for (cid, sid) in list(looping_chats):
+        affected.setdefault(cid, set()).add(sid)
+    looping_chats.clear()
+    for cid in list(sessions):
+        lanes = sessions.pop(cid, {}) or {}
+        for sid, sess in list(lanes.items()):
+            affected.setdefault(cid, set()).add(sid)
+            try:
+                await end_session(sess)
+            except Exception as e:
+                logger.warning(f"/stopall: closing chat {cid} lane {sid} failed: {e}")
+    me = update.effective_chat.id
+    for cid in affected:
+        if cid == me:
+            continue
+        try:
+            await context.bot.send_message(
+                cid, "🛑 The master admin has stopped all signups. Your signup(s) were "
+                     "cancelled; /newacc will work again once the master sends /resume.")
+        except Exception as e:
+            logger.warning(f"/stopall: could not notify chat {cid}: {e}")
+    lanes_total = sum(len(v) for v in affected.values())
+    logger.info(f"/stopall by {update.effective_user.id}: {lanes_total} lane(s) in "
+                f"{len(affected)} chat(s) stopped")
+    await update.message.reply_text(
+        f"🛑 All signups STOPPED — {lanes_total} lane(s) across {len(affected)} chat(s) "
+        "cancelled. No admin can start a new one (not even you) until you send /resume.")
+
+
+@require_role(is_master)
+async def resume_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not _signups_paused():
+        await update.message.reply_text("Signups are not stopped — nothing to resume.")
+        return
+    global_settings.pop("signups_paused", None)
+    save_settings()
+    await update.message.reply_text(
+        "▶️ Signups allowed again. Admins can start with /newacc.")
+
+
 @require_role(is_admin)
 async def newacc(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat_id = update.effective_chat.id
+    if _signups_paused():
+        await update.message.reply_text(
+            "🛑 Signups are stopped by the master admin."
+            + (" Send /resume to allow them again." if is_master(update.effective_user.id) else ""))
+        return
     if sessions.get(chat_id):
         active = ", ".join(str(i) for i in sorted(sessions[chat_id]))
         await update.message.reply_text(
@@ -3892,7 +3962,10 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if is_master(user_id):
         sections = []
         if SIGNUP_ENABLED:
-            sections.append("📝 Signups\n" + signup_admin_help)
+            sections.append(
+                "📝 Signups\n" + signup_admin_help + "\n"
+                "/stopall — stop EVERY admin's signups now; nobody can /newacc until "
+                "/resume" + ("  (🛑 currently STOPPED)" if _signups_paused() else ""))
             sections.append(
                 "📊 Data\n"
                 "/list [N] — recent stored accounts\n"
@@ -4062,6 +4135,8 @@ def main():
         app.add_handler(CommandHandler("newacc", newacc))
         app.add_handler(CommandHandler("cancel", cancel))
         app.add_handler(CommandHandler("done", done_cmd))
+        app.add_handler(CommandHandler("stopall", stopall_cmd))
+        app.add_handler(CommandHandler("resume", resume_cmd))
         app.add_handler(CommandHandler("stats", stats))
         app.add_handler(CommandHandler("userstats", userstats_cmd))
         app.add_handler(CommandHandler("setpassword", setpassword))

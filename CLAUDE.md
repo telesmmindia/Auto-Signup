@@ -2131,6 +2131,14 @@ command needed.
 
 Get that distinction right if you touch either handler.
 
+`/stopall` (master only, 2026-12-22) is `/cancel` for **every** chat at once,
+plus a lock: it sets `signups_paused` in `bot_settings`, so `/newacc` is
+refused for every admin (master included) and `begin_signup()` /
+`_wait_for_free_proxy()` start nothing, until `/resume`. It persists, so a
+restart stays stopped. Admins whose lanes were cut get a chat message saying
+the master stopped them. Per-bot, like every setting here: one bot's
+`/stopall` does not touch the other signup bots.
+
 `phone_taken` is a terminal outcome (like success/failed) — it records, closes the
 context, and moves to the next account rather than waiting for a new number.
 
