@@ -26,6 +26,33 @@ Template:
 
 ---
 
+## 2026-12-22 — starexch signup: every signup "failed" with `Register rejected: {'message': ''}`
+- **Seen as:** chat `❌ [#1] Signup failed. (#11683)`, `(#11684)` … one per
+  number, ~12s after "Submitting the signup form". Log:
+  `FAILED -- Register rejected: {'message': ''} (screenshot: None)`, rows
+  #11683-#11688, all from 13:40 on.
+- **Cause:** our config. At ~13:26 the bot's URL was set to
+  `https://starexch365.com?btag=230652` (new btag, old domain).
+  **starexch365 is only a redirect to starexch555** (CLAUDE.md, starexch
+  section), and the fast path POSTs `/register` on the URL's own host.
+  `requests` follows that redirect by re-sending it as a **GET**, and
+  starexch555's `GET /register` is a 404 whose body is exactly
+  `{"message": ""}`, which the engine reads as a rejection. Not the numbers,
+  the proxy or the site. The same bot on `starexch555.com?btag=230853` had
+  success after success the evening before. No SMS was sent, so the numbers
+  are unspent.
+- **Seen before?** The trap is documented (CLAUDE.md, "a POST to starexch365
+  would 301 into a GET") but had not actually happened until now. The
+  playinmatch domain move (CLAUDE.md §7, 2026-10-31) is the same
+  redirect-turns-POST-into-GET fault on another bot.
+- **Fix:** point the bot at the real domain while keeping the new btag:
+  `/seturl https://starexch555.com?btag=230652`. Checked the same day:
+  `GET starexch555.com/?btag=230652` → 302 `/setcookie?btag=230652`, so
+  the btag is credited on the 555 domain.
+- **If it comes back:** `{'message': ''}` on a register means the request
+  never reached the register route. Check the URL's host in the
+  `submitting (… url …)` log line first.
+
 ## 2026-12-21 — playkaro365 signup: the ROTATING gateway was being rationed at 6/hour, "All 4 proxies have used their hourly limit"
 - **Seen as:** minutes after the switch to the rotating mobile gateway, and
   right after a **successful** fast signup (`accounts.db` #11185), chat said
