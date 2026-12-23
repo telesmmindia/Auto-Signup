@@ -44,7 +44,13 @@ Template:
   a rotating gateway. Last khelofun success: 2026-12-12 19:31 (20 that day).
 - **Seen before?** the same text was a real per-IP refusal on fixed IPs
   (2026-11-14, 2026-11-19); never before from every exit at once.
-- **Fix:** none, site-side. Nothing changed.
+- **Fix:** none for the refusal (site-side). The misleading chat text is
+  fixed: when the proxy is a rotating gateway (`_is_rotating_proxy()`,
+  `ROTATING_PROXY_HOSTS` env, default `gw.dataimpulse.com:823` +
+  `thehub.proxy-cheap.com`), chat now says the site itself is refusing
+  signups and that changing the proxy won't help. Fixed-IP bots keep the old text.
+  VPS file patched in place (backup `telegram_bot.py.bak-rotatingmsg-20261223`);
+  the 7 rotating signup bots were restarted (winclash, on a fixed IP, was not).
 - **If it comes back / to confirm recovery:** re-run the two-probe check
   (new random number + a taken number, through the gateway and one fixed IP).
   When a new number gets `205`, signups will work again.

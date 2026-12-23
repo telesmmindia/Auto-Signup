@@ -929,6 +929,28 @@ def _proxy_host(raw):
         return "?"
 
 
+# Proxies that hand out a NEW exit IP per connection. A refusal through one of
+# these cannot be "this IP is blocked" -- the next attempt is already a
+# different IP -- so the chat must not tell the operator to swap proxies
+# (khelofun 2026-12-23: every new number refused from every exit, while chat
+# said "blocking signups from this proxy"). Entries are "host" or "host:port";
+# DataImpulse's sticky ports (10000+) are deliberately not listed.
+ROTATING_PROXY_HOSTS = [h.strip().lower() for h in os.getenv(
+    "ROTATING_PROXY_HOSTS", "gw.dataimpulse.com:823,thehub.proxy-cheap.com").split(",")
+    if h.strip()]
+
+
+def _is_rotating_proxy(raw):
+    if not raw:
+        return False
+    try:
+        parts = urlsplit(parse_proxy(raw)["server"])
+        host, port = (parts.hostname or "").lower(), parts.port
+    except Exception:
+        return False
+    return any(h == host or h == f"{host}:{port}" for h in ROTATING_PROXY_HOSTS)
+
+
 def build_caption(row_dict):
     """Account details formatted as a Telegram photo caption (1024-char cap)."""
     lines = [f"#{row_dict['id']} [{row_dict['status']}]" if row_dict.get("id") else f"[{row_dict['status']}]"]
@@ -3830,10 +3852,23 @@ async def _submit_phone(update, chat_id, sub_id, session, phone, tag="", fallbac
                                f"blocked by the site -- no backup proxy free")
                 follow = ("Wait a few minutes, or add backup proxies with /proxypool so the "
                           "bot can switch by itself.")
-            await update.message.reply_text(
-                f"⛔ [#{sub_id}] Signup failed (#{session.row_id}): the site is blocking "
-                f"signups from this proxy right now (too many in a short time). {follow} "
-                f"No SMS was sent — you can use {session.acct.get('phone', phone)} again.")
+            unspent = f"No SMS was sent — you can use {session.acct.get('phone', phone)} again."
+            if _is_rotating_proxy(session.proxy):
+                # A rotating gateway already gives every signup a new IP, so
+                # "this proxy is blocked" / "add backups" is the wrong advice.
+                backup = (f" The next signup will try the backup {_proxy_host(nxt)}."
+                          if nxt else "")
+                await update.message.reply_text(
+                    f"⛔ [#{sub_id}] Signup failed (#{session.row_id}): the site refused "
+                    f"it before sending an SMS. This bot's proxy is rotating — every "
+                    f"signup already goes out from a new IP — so the site itself is "
+                    f"refusing signups right now, not blocking one proxy. If every "
+                    f"number keeps failing, wait and try again later.{backup} {unspent}")
+            else:
+                await update.message.reply_text(
+                    f"⛔ [#{sub_id}] Signup failed (#{session.row_id}): the site is blocking "
+                    f"signups from this proxy right now (too many in a short time). {follow} "
+                    f"{unspent}")
         else:
             await update.message.reply_text(f"❌ [#{sub_id}] Signup failed. (#{session.row_id})")
         await end_session(session)

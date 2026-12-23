@@ -1959,6 +1959,10 @@ earlier per-chat design.
   can be sent again. Rests are in memory; a restart forgets them. With no
   pool set, behaviour is exactly the old single-proxy one. A site can also
   name a refusal TEXT that counts as a block (`ip_refused_texts`, spin24star).
+  ⚠️ On a **rotating** main (`_is_rotating_proxy()`, `ROTATING_PROXY_HOSTS`)
+  that text cannot mean "this IP is blocked", so since 2026-12-23 chat says
+  the site itself is refusing signups instead of "blocking this proxy"
+  (khelofun refused every new number from every exit — INCIDENTS 2026-12-23).
   spin24star runs (2026-11-11) main `51.146.2.36` with backups
   `51.146.3.8 → 51.146.1.77 → 51.146.2.102 → .164 → .186 → .87` — no
   `.114`/`.184` (refused that day) and no `.95` — then the DataImpulse
