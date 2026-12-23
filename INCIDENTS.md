@@ -51,6 +51,10 @@ Template:
   signups and that changing the proxy won't help. Fixed-IP bots keep the old text.
   VPS file patched in place (backup `telegram_bot.py.bak-rotatingmsg-20261223`);
   the 7 rotating signup bots were restarted (winclash, on a fixed IP, was not).
+  Follow-up the same day: a rotating proxy is also **no longer rested** after
+  such a refusal (`_rest_blocked_proxy()` returns None for it) — resting it
+  only pushed signups onto the fixed `/proxypool` IPs. VPS backup
+  `telegram_bot.py.bak-norest-20261223`; the same 7 bots restarted again.
 - **If it comes back / to confirm recovery:** re-run the two-probe check
   (new random number + a taken number, through the gateway and one fixed IP).
   When a new number gets `205`, signups will work again.

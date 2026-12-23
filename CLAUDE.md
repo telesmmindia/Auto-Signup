@@ -1962,7 +1962,9 @@ earlier per-chat design.
   ⚠️ On a **rotating** main (`_is_rotating_proxy()`, `ROTATING_PROXY_HOSTS`)
   that text cannot mean "this IP is blocked", so since 2026-12-23 chat says
   the site itself is refusing signups instead of "blocking this proxy"
-  (khelofun refused every new number from every exit — INCIDENTS 2026-12-23).
+  (khelofun refused every new number from every exit — INCIDENTS 2026-12-23),
+  and the rotating proxy is **not rested** — the next signup stays on it rather
+  than moving to the fixed pool. Fixed IPs are rested exactly as before.
   spin24star runs (2026-11-11) main `51.146.2.36` with backups
   `51.146.3.8 → 51.146.1.77 → 51.146.2.102 → .164 → .186 → .87` — no
   `.114`/`.184` (refused that day) and no `.95` — then the DataImpulse

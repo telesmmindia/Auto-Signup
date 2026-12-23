@@ -737,7 +737,13 @@ def _signup_proxy_wait_secs():
 
 def _rest_blocked_proxy(raw):
     """Record that the site blocked `raw`. Returns the proxy the next signup
-    will use instead, or None if there is no other one available right now."""
+    will use instead, or None if there is no other one available right now.
+
+    A ROTATING proxy is never rested: its next connection is already a new IP,
+    so resting it only pushed signups onto the fixed /proxypool IPs (or, with
+    an empty pool, changed nothing). Returns None -- keep using it."""
+    if _is_rotating_proxy(raw):
+        return None
     if raw:
         _proxy_rest_until[raw] = time.time() + PROXY_BLOCK_REST_SECS
     nxt = _pick_signup_proxy()
@@ -3847,6 +3853,10 @@ async def _submit_phone(update, chat_id, sub_id, session, phone, tag="", fallbac
                                f"uses {mask_proxy_display(nxt)}")
                 follow = (f"🔁 That proxy is resting for {mins} min; the next signup will use "
                           f"the backup {_proxy_host(nxt)} automatically.")
+            elif _is_rotating_proxy(session.proxy):
+                logger.warning(f"#{session.row_id}: site refused the signup through rotating "
+                               f"proxy {mask_proxy_display(session.proxy)} -- not resting it "
+                               f"(every connection is a new IP)")
             else:
                 logger.warning(f"#{session.row_id}: proxy {mask_proxy_display(session.proxy)} "
                                f"blocked by the site -- no backup proxy free")
@@ -3855,15 +3865,14 @@ async def _submit_phone(update, chat_id, sub_id, session, phone, tag="", fallbac
             unspent = f"No SMS was sent — you can use {session.acct.get('phone', phone)} again."
             if _is_rotating_proxy(session.proxy):
                 # A rotating gateway already gives every signup a new IP, so
-                # "this proxy is blocked" / "add backups" is the wrong advice.
-                backup = (f" The next signup will try the backup {_proxy_host(nxt)}."
-                          if nxt else "")
+                # "this proxy is blocked" / "add backups" is the wrong advice,
+                # and _rest_blocked_proxy() does not rest it either.
                 await update.message.reply_text(
                     f"⛔ [#{sub_id}] Signup failed (#{session.row_id}): the site refused "
                     f"it before sending an SMS. This bot's proxy is rotating — every "
                     f"signup already goes out from a new IP — so the site itself is "
                     f"refusing signups right now, not blocking one proxy. If every "
-                    f"number keeps failing, wait and try again later.{backup} {unspent}")
+                    f"number keeps failing, wait and try again later. {unspent}")
             else:
                 await update.message.reply_text(
                     f"⛔ [#{sub_id}] Signup failed (#{session.row_id}): the site is blocking "
@@ -3885,17 +3894,21 @@ async def _submit_phone(update, chat_id, sub_id, session, phone, tag="", fallbac
         # /proxypool backup instead of walking back into the same refusal.
         nxt = _rest_blocked_proxy(session.proxy)
         mins = int(round(PROXY_BLOCK_REST_SECS / 60))
-        switch = (f"The next signup will use the backup {_proxy_host(nxt)} automatically "
+        rotating = _is_rotating_proxy(session.proxy)
+        switch = ("" if rotating else
+                  f"The next signup will use the backup {_proxy_host(nxt)} automatically "
                   f"(this proxy rests {mins} min)." if nxt else
                   "No backup proxy is free -- add some with /proxypool.")
         logger.warning(f"#{session.row_id} {session.acct['username']}: site replied "
                        f"{result['late_otp_note']!r} -- treating it as a late OTP, "
-                       f"OTP step opened; proxy {mask_proxy_display(session.proxy)} resting, "
-                       f"next signup uses {mask_proxy_display(nxt) if nxt else 'no backup'}")
+                       f"OTP step opened; proxy {mask_proxy_display(session.proxy)} "
+                       + ("rotating, not rested" if rotating else
+                          f"resting, next signup uses "
+                          f"{mask_proxy_display(nxt) if nxt else 'no backup'}"))
         await update.message.reply_text(
             f"📩 [#{sub_id}] The site answered \"{result['late_otp_note']}\" for {phone}. "
             f"If an OTP still arrives in a minute or two, send the {result['digits']}-digit "
-            f"code. If none comes, /cancel (number not used up). {switch}"
+            f"code. If none comes, /cancel (number not used up). {switch}".rstrip()
         )
         return
     logger.info(f"#{session.row_id} {session.acct['username']}: OTP screen reached")
