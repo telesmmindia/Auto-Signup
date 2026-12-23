@@ -58,6 +58,10 @@ Template:
 - **If it comes back / to confirm recovery:** re-run the two-probe check
   (new random number + a taken number, through the gateway and one fixed IP).
   When a new number gets `205`, signups will work again.
+- **Re-checked 19:35 the same day:** unchanged — 12 khelofun attempts today,
+  0 success; the probe gave the same answers. Same proxy, same code:
+  starexch (same Laravel template) 323 successes and playkaro365 326 since
+  noon, so it is khelofun alone.
 
 ## 2026-12-23 — account controller bot: 788 of 800 accounts frozen; moved onto Indian proxies
 - **Seen as:** `auto-froze 788 account(s) Telegram reported as frozen` twice in
