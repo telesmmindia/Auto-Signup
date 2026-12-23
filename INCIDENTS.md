@@ -26,6 +26,33 @@ Template:
 
 ---
 
+## 2026-12-23 — account controller bot: every reaction failed, "frozen accounts"
+- **Seen as:** in a bulk `/reacts` run over 120 links, each link reported
+  `✅ [22/120] react 👍: 0/37 succeeded.` followed by 20+ lines of
+  `You tried to use a method that is not available for frozen accounts
+  (caused by SendReactionRequest)` — the same accounts on every link.
+- **Cause:** Telegram had FROZEN those accounts (`FROZEN_METHOD_INVALID`).
+  A frozen account stays logged in and connects fine, but Telegram blocks it
+  from acting, so every `SendReactionRequest` bounces. Not our bug and no
+  retry fixes it. The bot had a `frozen` flag (`/freeze` `/unfreeze`
+  `/frozen`) that takes an account out of `_pool()`, but nothing SET it
+  automatically — so the same dead ids were re-picked for all 120 links.
+- **Seen before?** No.
+- **Fix:** auto-detect and auto-freeze (VPS `account_controller_bot.py`,
+  deployed 2026-12-23, backup `…bak-20261223-102113`). `_is_frozen_error()`
+  matches the message text (the Telethon class name varies by version) and
+  `_auto_freeze()` sets the same `frozen` flag, wired into `_fan_out`,
+  `_drip`/`engage_post` and the single-account `/view` `/react`. Ids are
+  collected per run and written in one `set_frozen()` call that lands before
+  `_bulk_run` recomputes `_pool()` for the next link, so a bulk run sheds
+  them mid-flight and reports `❄️ N account(s) are FROZEN…` instead of a wall
+  of failures. **Not committed** — the controller is untracked on the VPS and
+  the repo copy is a different, diverged version; see CLAUDE.md / memory.
+- **If it comes back:** `/frozen` to see how many were shed; frozen is
+  Telegram's call, so the only cure is fewer/slower actions per account or
+  new accounts. If accounts are being frozen in bulk, slow the drip
+  (`/setspeed`) and lower `/setreacts` before adding more ids.
+
 ## 2026-12-22 — starexch signup bot: `/userstats` showed CRICMATCH's numbers
 - **Seen as:** on @starexchsignupbot, `/userstats` headed "Signups by user —
   cricmatch" and listed the cricmatch bot's admins (@Pooja_sh06 195/253,
