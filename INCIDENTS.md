@@ -26,6 +26,29 @@ Template:
 
 ---
 
+## 2026-12-23 — khelofun signup: "the site is blocking signups from this proxy" on every number
+- **Seen as:** chat `⛔ Signup failed (#12602): the site is blocking signups
+  from this proxy right now (too many in a short time)`; log `Register
+  rejected: Something went wrong. Please try again -- the site refuses ...`
+  then `proxy http://gw.dataimpulse.com:823 ... blocked by the site`.
+  #12601–#12606, 5 of 5 refused, two different numbers.
+- **Cause:** site-side, not the proxy. The bot IS on the rotating DataImpulse
+  mobile gateway (fast mode), so every attempt left from a new IP. Read-only
+  probe (no SMS sent): a register POST for a NEW number got `{"status":201,
+  "message":"Something went wrong. Please try again"}` through the rotating
+  gateway 3/3 AND through fixed Geonix `103.25.1.36` / `43.247.29.58`, while
+  an already-registered number got the normal `"The mobile number has already
+  been taken."` through both. So khelofun's own validator runs; the step that
+  sends the SMS for a new number is what fails, from every exit. The chat
+  wording ("from this proxy") is the `ip_refused_texts` guess and is wrong on
+  a rotating gateway. Last khelofun success: 2026-12-12 19:31 (20 that day).
+- **Seen before?** the same text was a real per-IP refusal on fixed IPs
+  (2026-11-14, 2026-11-19); never before from every exit at once.
+- **Fix:** none, site-side. Nothing changed.
+- **If it comes back / to confirm recovery:** re-run the two-probe check
+  (new random number + a taken number, through the gateway and one fixed IP).
+  When a new number gets `205`, signups will work again.
+
 ## 2026-12-23 — account controller bot: 788 of 800 accounts frozen; moved onto Indian proxies
 - **Seen as:** `auto-froze 788 account(s) Telegram reported as frozen` twice in
   one day (12:40 and 14:30), the same 788 ids both times. `/accounts` usable
