@@ -26,6 +26,49 @@ Template:
 
 ---
 
+## 2026-12-23 — account controller bot: 788 of 800 accounts frozen; moved onto Indian proxies
+- **Seen as:** `auto-froze 788 account(s) Telegram reported as frozen` twice in
+  one day (12:40 and 14:30), the same 788 ids both times. `/accounts` usable
+  count fell to **12**. Before this the bot had `frozen 0`.
+- **Cause:** not the auto-freeze matcher over-reacting — two independent runs
+  named the identical set, and each one had a real
+  `FROZEN_METHOD_INVALID` answer behind it. The underlying cause is almost
+  certainly **all 800 accounts acting from this server's single datacenter IP**
+  (Hetzner, Finland): the controller had **no proxy support at all** (zero
+  mentions of "proxy" in the file) and `python-socks` was not installed, so
+  every Telethon session connected direct. 800 accounts on one datacenter
+  address, reacting in bulk, is the loudest possible bulk-account signal.
+- **Seen before?** No. The auto-freeze wiring itself landed earlier the same
+  day — see the entry below.
+- **Fix:** proxy support added to `account_controller_bot.py` (VPS copy only —
+  that file is diverged and untracked, backup
+  `account_controller_bot.py.bak-20261223-144036`):
+  - `python-socks[asyncio] 3.2.2` installed in the venv (Telethon needs it).
+  - New `proxies.controller.txt` (mode 600, **its own file**, not the betting
+    pool) — the 14 of `proxies.residential.txt`'s 16 that were measured
+    carrying a real MTProto connection to Telegram in ~3s.
+    `51.146.1.77` and `51.146.3.8` time out for Telegram (30s) and are left out.
+  - `CONTROLLER_PROXY_FILE=proxies.controller.txt` in `.env.controller`. Unset
+    it and the bot connects direct again, byte-for-byte the old behaviour.
+  - New `proxy` column on `accounts`, migrated in like `frozen`/`revoked`. The
+    address is **sticky per account** — an account whose exit IP moves every
+    restart looks worse than one that stays put. New accounts also **log in**
+    through the address they will later act from.
+  - A proxy that cannot connect is retired for that run and the account is
+    reassigned to a live one, rather than failing.
+  - `/proxies` shows the spread; a dead or removed address is flagged.
+  - **Frozen accounts are no longer connected at startup or by the keepalive.**
+    They cannot act, so holding 788 tunnels open through 14 shared residential
+    IPs was pure waste — and those IPs also serve the betting bots. `/unfreeze`
+    puts an account back and it connects on demand.
+  - Verified after restart: `12/12 online`, 0 warnings, 0 tracebacks, each of
+    the 12 live accounts on a **different** Indian IP.
+- **If it comes back:** a proxy cannot un-freeze an account — freezing is
+  attached to the account, not the IP, so the 788 are not coming back this way.
+  Check `/proxies` for the spread and `/frozen` for the count. The real lever is
+  **fewer and slower actions** (`/setspeed`, `/setreacts`), not more accounts or
+  more IPs: 800 accounts reacting to 120 links in one run is what earned this.
+
 ## 2026-12-23 — account controller bot: every reaction failed, "frozen accounts"
 - **Seen as:** in a bulk `/reacts` run over 120 links, each link reported
   `✅ [22/120] react 👍: 0/37 succeeded.` followed by 20+ lines of
